@@ -3,7 +3,8 @@
 Moves a folder whose contents churn (git worktrees, build output) onto its own APFS volume
 in the same container, mounted at the same path and excluded whole from Time Machine, so
 Time Machine's hourly local snapshots stop pinning the data it deletes. It also checks that
-arrangement (`status`), changes the volume's size (`resize`) and undoes it (`teardown`).
+arrangement (`status`), changes the volume's size (`resize`), undoes it (`teardown`), and
+guards the empty mount point of a volume set up without that guard (`guard`).
 Standard library only, on the stock `python3` of a Mac (3.9) or later.
 
 Every mode is a dry run that prints its numbered steps, each as the exact command line it
@@ -30,7 +31,8 @@ Three things make the move fiddly by hand, and the tool handles each:
 - **A plain `diskutil mount` does not survive a reboot.** The tool adds an `/etc/fstab` line
   keyed by the volume's UUID, with the path written literally.
 - **A volume that fails to mount fails silently**, and whatever writes to the path then writes
-  into the hidden folder underneath. `status` checks for exactly that.
+  into the hidden folder underneath. `setup` makes that folder immutable so writes there fail
+  loudly instead, and `status` checks for both.
 
 The volume is mounted at the folder's own path rather than reached through a symlink, so tools
 that compare resolved paths still agree on where things live. Git, for one, records a
@@ -54,14 +56,15 @@ Every command below is run from the repository root.
 
 | Option | Modes | Default | Meaning |
 | --- | --- | --- | --- |
-| `--mode` | all | required | `setup`, `status`, `resize` or `teardown` |
+| `--mode` | all | required | `setup`, `status`, `resize`, `teardown`, or `guard` |
 | `--path` | all | required | the folder, resolved through symlinks before use, since the fstab and the mount see the real path |
 | `--quota` | setup, resize | required there | size ceiling: a whole number and `k`, `m`, `g` or `t`, powers of 1000 as diskutil reads them (`40g` is 40,000,000,000 bytes) |
 | `--name` | setup | `snapfree-` and the folder's name | the new volume's name |
 | `--fstab` | all | `/etc/fstab` | the fstab read and, with `--apply`, rewritten |
 | `--warn-percent` | status | `90` | use of the quota at or above this whole percentage, 1 to 100, is "needs attention" |
 | `--finish` | resize | off | delete the volume a previous resize retired; takes no `--quota` |
-| `--apply` | setup, resize, teardown | off | act instead of printing the plan |
+| `--no-guard` | setup | off | leave out step 3, so the empty folder the volume mounts over stays writable (below) |
+| `--apply` | setup, resize, teardown, guard | off | act instead of printing the plan |
 
 An option given to a mode it does not apply to is a usage error, as is `--quota` missing
 from `setup` or a plain `resize`. The tool refuses to run off macOS or as root: it runs as
@@ -78,24 +81,29 @@ Read-only, and never runs `sudo`. Each check prints one line, `ok|WARN|FAIL <che
    reads "not configured", nothing else prints, and the exit is `2`.
 2. **mounted:** the folder's `st_dev` differs from its parent's. `df` and `mount` are never
    parsed.
-3. **right volume:** the volume holding the folder, named by its device from `stat`, is the
+3. **mount point guard:** read only while nothing is mounted, since through a mount `lstat`
+   describes the volume's root: the folder is immutable (setup's step 3). Not immutable is
+   WARN, naming the `--mode guard` command (below), `--apply` included, that guards it;
+   flags that cannot be read are WARN too. While a volume is mounted the line is ok and says
+   the flag cannot be read.
+4. **right volume:** the volume holding the folder, named by its device from `stat`, is the
    one whose `diskutil info -plist` reports the `VolumeUUID` the fstab line names, compared
    ignoring case.
-4. **Time Machine excluded:** `tmutil isexcluded -X` reports the folder excluded. This proves
+5. **Time Machine excluded:** `tmutil isexcluded -X` reports the folder excluded. This proves
    the outcome, not the tool's exclusion: Time Machine treats a volume mounted `nobrowse` as
    excluded with or without one, and status cannot read the explicit list (below) without
    `sudo`, which it never runs.
-5. **Spotlight off:** `mdutil -s` says "disabled". This is the one prose parse, since mdutil
+6. **Spotlight off:** `mdutil -s` says "disabled". This is the one prose parse, since mdutil
    has no structured output; text that says neither is WARN "unknown", never ok. A volume this
    tool made reads "Indexing and searching disabled.", thanks to the Spotlight marker setup and
    resize put on it (below); one made before the marker may read "unknown indexing state".
-6. **ownership honored:** `diskutil info`'s `GlobalPermissionsEnabled` is true.
-7. **use against quota:** the volume's `CapacityInUse` against its `CapacityQuota`, from
+7. **ownership honored:** `diskutil info`'s `GlobalPermissionsEnabled` is true.
+8. **use against quota:** the volume's `CapacityInUse` against its `CapacityQuota`, from
    `diskutil apfs list -plist`. No quota is WARN, and use at or over `--warn-percent` is WARN.
-8. **retired volume pending:** a marker a resize left in the fstab is WARN, naming the
+9. **retired volume pending:** a marker a resize left in the fstab is WARN, naming the
    `--finish` command that deletes the volume it kept.
 
-When check 2 fails, checks 3 to 7 print WARN `skipped (not mounted)`: they would read the
+When check 2 fails, checks 4 to 8 print WARN `skipped (not mounted)`: they would read the
 parent volume and describe the wrong thing. A host command that fails during a check becomes
 that check's FAIL line, so the other checks still report.
 
@@ -127,55 +135,62 @@ and the fstab is written only once the volume has been proven to mount.
    finding exactly one volume of that name in the container, whose UUID the later steps use.
 2. `mv P <aside> && mkdir -m <mode> P`: rename the folder aside, which on one volume is
    instant and costs no space, and recreate it empty with its original mode.
-3. `sudo diskutil mount -mountPoint P <uuid>`: visible, the one kind of mount the tool makes
-   without `nobrowse` (below), so that step 6's exclusion takes. Refused first if P gained
+3. `sudo chflags -h uchg P`: the mount-point guard (below), so that a write to P while the volume
+   is not mounted fails instead of landing on the parent volume. Refused first, as step 4 is,
+   if P gained entries since step 2: once P is immutable they could not be moved back into
+   the aside. Confirmed by reading the flag back. `--no-guard` leaves this step out, and each
+   later step then numbers one lower.
+4. `sudo diskutil mount -mountPoint P <uuid>`: visible, the one kind of mount the tool makes
+   without `nobrowse` (below), so that step 7's exclusion takes. Refused first if P gained
    entries since step 2, since the mount would hide them. Confirmed by `st_dev` and by the
    `VolumeUUID` at P.
-4. `sudo diskutil enableOwnership P`, only if the new volume ignores ownership; confirmed.
-5. `sudo chown <uid>:<gid> P && sudo chmod <mode> P`, confirmed by `stat`.
-6. `sudo tmutil addexclusion -v P`, while the volume is still mounted visible: on a
+5. `sudo diskutil enableOwnership P`, only if the new volume ignores ownership; confirmed.
+6. `sudo chown <uid>:<gid> P && sudo chmod <mode> P`, confirmed by `stat`.
+7. `sudo tmutil addexclusion -v P`, while the volume is still mounted visible: on a
    `nobrowse` mount it exits 0 and adds nothing. Confirmed by Time Machine's own list of
    excluded volumes, which must name the new volume's UUID (see *Time Machine's exclusions*
    below). It prints no recovery of its own: every undo after it ends in deleting the volume,
    and a deleted volume's UUID left in that list is harmless.
-7. `touch P/.metadata_never_index`, made as you: the empty Spotlight marker (below). One
+8. `touch P/.metadata_never_index`, made as you: the empty Spotlight marker (below). One
    already there is kept if it is an empty file and refused otherwise; confirmed by `lstat`.
-8. `sudo diskutil unmount P && sudo diskutil mount -mountOptions nobrowse -mountPoint P
+9. `sudo diskutil unmount P && sudo diskutil mount -mountOptions nobrowse -mountPoint P
    <uuid>`: the remount that makes the marker take, since macOS reads it only as a volume
    mounts, and that hides the volume with `nobrowse` from then on. A busy volume is waited
    out (below). Between the two, refused if P gained entries while the volume was unmounted,
-   as in step 3: the run names them and says to move them into the aside. Confirmed by
+   as in step 4: the run names them and says to move them into the aside. Confirmed by
    `st_dev` and the `VolumeUUID` at P. If the step stops once the unmount has taken, the
-   recovery block starts with that mount command, marked `# step 8's command ran`, to put
+   recovery block starts with that mount command, marked `# step 9's command ran`, to put
    the volume back at P.
-9. `sudo mdutil -i off P`, judged by the `mdutil -s` read after it, not by its exit code:
-   "disabled" passes even when `-i off` exited non-zero (it exits 1 on a volume the marker has
-   already kept out of Spotlight), and "enabled" fails, naming both. Text it cannot read passes
-   when `-i off` exited zero, left to `status` to report; after a non-zero exit nothing shows
-   Spotlight is off, so it fails with both outputs.
-10. Add `UUID=<uuid> <escaped P> apfs rw,nobrowse` to the fstab (the rewrite is below), and
+10. `sudo mdutil -i off P`, judged by the `mdutil -s` read after it, not by its exit code:
+    "disabled" passes even when `-i off` exited non-zero (it exits 1 on a volume the marker
+    has already kept out of Spotlight), and "enabled" fails, naming both. Text it cannot read
+    passes when `-i off` exited zero, left to `status` to report; after a non-zero exit
+    nothing shows Spotlight is off, so it fails with both outputs.
+11. Add `UUID=<uuid> <escaped P> apfs rw,nobrowse` to the fstab (the rewrite is below), and
     read it back. `nobrowse` keeps the volume off the desktop and out of the Finder sidebar.
-11. `ditto <aside>/ P/` as you, so every file keeps your ownership. Confirmed by comparing a
+12. `ditto <aside>/ P/` as you, so every file keeps your ownership. Confirmed by comparing a
     manifest of both sides (every path, its kind, file sizes and link targets); the entries the
     new volume holds for itself (macOS's `.fseventsd`, and the marker) are left out unless the
     aside holds one of that name, so an empty marker your folder already held is copied as it
     is.
-12. Print where the original is, the `rm -rf <aside>` command to delete it once you have
+13. Print where the original is, the `rm -rf <aside>` command to delete it once you have
     checked the copy, and the `status` command to run after the next reboot.
 
-Every follow-up command the tool prints (that `status` command, and the `--finish` command
-resize, status and teardown name) reads `python3 apfs_tm_snapfree.py --mode ...`, under the
-file's own name, so it pastes from the tool's folder; each word is shell-quoted, and a
-non-default `--fstab` is carried along. The printed `--finish` command includes `--apply`.
+Every follow-up command the tool prints (that `status` command, which guard prints too,
+the `--finish` command resize, status, and teardown name, and the `guard` command status
+names) reads `python3 apfs_tm_snapfree.py --mode ...`, under the file's own name, so it
+pastes from the tool's folder; each word is shell-quoted, and a non-default `--fstab` is
+carried along. The printed `--finish` and `guard` commands include `--apply`.
 
 **Setup keeps your original.** The aside copy stays where step 2 put it; the tool never
 deletes it. Check the copy, then run the printed `rm -rf` yourself. Until then the aside
 still occupies its space on the parent volume.
 
 **The fstab rewrite, shared by every mode.** The new text goes to a temporary file only you
-can read; then `sudo cp <fstab> <fstab>.apfs_tm_snapfree.bak` (skipped when there is no fstab
-yet), `sudo install -m 0644 -o root -g wheel <temp> <fstab>.apfs_tm_snapfree.new` and `sudo mv
--f` that onto the fstab. The staged copy sits beside the fstab, so the final rename is atomic.
+can read; then `sudo install -m 0644 -o root -g wheel -- <fstab> <fstab>.apfs_tm_snapfree.bak`
+(skipped when there is no fstab yet),
+`sudo install -m 0644 -o root -g wheel -- <temp> <fstab>.apfs_tm_snapfree.new` and `sudo mv -f
+--` that onto the fstab. The staged copy sits beside the fstab, so the final rename is atomic.
 The text is read again when the step runs, not when the plan is built, so an edit made in
 between is kept. A dry run shows the temporary file as `<temp>`.
 
@@ -205,20 +220,20 @@ deletes), and, when FileVault is on for P's parent, that the new volume will not
    stem is the old volume's name with any `-<stamp>` a previous resize gave it dropped, so
    names do not grow. Confirmed, and its UUID recorded.
 2. `mkdir <parent>/.<name>.snapfree-resize-<stamp>`, the hidden temporary mount point.
-3. `sudo diskutil mount -mountPoint <temp> <new-uuid>`: visible, as setup's step 3 is, so
+3. `sudo diskutil mount -mountPoint <temp> <new-uuid>`: visible, as setup's step 4 is, so
    that step 7's exclusion takes. Confirmed by the UUID there.
 4. `sudo diskutil enableOwnership <temp>`, only if the new volume ignores ownership.
 5. `sudo chown <uid>:<gid> <temp>`, matching P's root; confirmed by `stat`.
 6. `sudo chmod <mode> <temp>`, likewise.
 7. `sudo tmutil addexclusion -v <temp>`, while the new volume is still mounted visible,
-   confirmed, as in setup's step 6, by Time Machine's list naming the new volume's UUID.
+   confirmed, as in setup's step 7, by Time Machine's list naming the new volume's UUID.
 8. `touch <temp>/.metadata_never_index` as you: the new volume's own Spotlight marker, as in
-   setup's step 7.
+   setup's step 8.
 9. `sudo diskutil unmount <temp> && sudo diskutil mount -mountOptions nobrowse -mountPoint
    <temp> <new-uuid>`, the remount that makes the marker take and hides the volume, as in
-   setup's step 8.
-10. `sudo mdutil -i off <temp>`, judged by the `mdutil -s` read after it, as setup's step 9
-    is.
+   setup's step 9.
+10. `sudo mdutil -i off <temp>`, judged by the `mdutil -s` read after it, as setup's step
+    10 is.
 11. Copy P's data into the temporary mount one top-level entry at a time,
     `ditto P/<entry> <temp>/<entry>`, leaving out the volume's own entries (below), the old
     volume's Spotlight marker among them. A top-level symlink is recreated as
@@ -302,19 +317,73 @@ apart: the plain folder teardown leaves has none.
    the recovery commands printed below and teardown again. A busy volume is waited out
    (below); one still busy after that means something has P open,
    and the error names it where diskutil does, and says that `lsof +D P` lists what.
-4. The unmount uncovers the folder the volume was mounted over. Empty, it is removed; holding
-   anything (written while the volume was not mounted), it is moved to
-   `P.snapfree-hidden-<stamp>` and the run says so. It is never deleted.
-5. `mv <restore> P`, confirmed to be a plain folder with nothing mounted on it.
-6. Remove the fstab line, and read the fstab back without it.
-7. `sudo diskutil apfs deleteVolume <uuid>`, confirmed gone. It runs once the data is proven
-   restored, so if it fails the run prints only this step to retry: undoing steps 1 to 6 would
+4. `sudo chflags -h nouchg P`: the unmount uncovers the folder the volume was mounted over, and
+   its guard (setup's step 3) would refuse the next step's removal or rename. Confirmed by
+   reading the flag back. On a folder that was never guarded it changes nothing, and it then
+   prints no recovery; otherwise the recovery is `sudo chflags -h uchg P`.
+5. The uncovered folder, empty, is removed; holding anything (written while the volume was not
+   mounted), it is moved to `P.snapfree-hidden-<stamp>` and the run says so. It is never
+   deleted.
+6. `mv <restore> P`, confirmed to be a plain folder with nothing mounted on it.
+7. Remove the fstab line, and read the fstab back without it.
+8. `sudo diskutil apfs deleteVolume <uuid>`, confirmed gone. It runs once the data is proven
+   restored, so if it fails the run prints only this step to retry: undoing steps 1 to 7 would
    take the restored folder apart.
-8. `tmutil isexcluded -X P`, a check only: the plain folder must read not excluded, which is
+9. `tmutil isexcluded -X P`, a check only: the plain folder must read not excluded, which is
    where `isexcluded` answers the question that matters. If it reads excluded, the run fails
    here saying the data is safe in P but Time Machine excludes it, to see why with `tmutil
    isexcluded -X P`, and that `sudo tmutil removeexclusion -p P` is the likely fix; there is
    nothing to retry or undo.
+
+## Guard: `--mode guard --path P`
+
+Gives a volume set up without the guard (before it existed, or with `--no-guard`) the
+guard that setup's step 3 sets on the empty folder it mounts over. `chflags` cannot reach
+that folder through a mount, so a mounted volume comes off it for a moment: run this with
+everything that writes to P stopped.
+
+**Validation.** The fstab has a line for P (none reads "not configured", exit `2`); P is a
+folder; a volume mounted at P is the one that line names, compared ignoring case; and no
+retired volume is pending (finish the resize first). With nothing mounted at P, its flag
+is read where it is, and P must be empty: anything in it was written while the volume
+was not mounted, or before the guard, and the next mount would hide it. So the run
+refuses (exit `2`), naming the entries and saying to move them out and run guard again,
+clearing the guard first with `sudo chflags -h nouchg P` if P is already immutable. An
+empty P already immutable needs nothing: the run says so and exits `0` without a step. A
+volume mounted at P hides the folder, its flag and its entries alike, so none of this is
+read before the unmount: what P lists then is the volume's own data. No step runs `tmutil` or
+reads Time Machine's list, so guard makes no Full Disk Access check.
+
+**Steps, with a volume mounted at P.** Before them it says what it will do and to quit
+anything that writes to P.
+
+1. `sudo diskutil unmount P`, confirmed by `st_dev`. A busy volume is waited out (below),
+   never forced; one still busy after that means something has P open, and the error says
+   that nothing was changed, so nothing needs undoing, that `lsof +D P` lists what holds
+   it, and to run guard again once it is quit. Its recovery, the mount below, prints only
+   while the volume is off P.
+2. `sudo chflags -h uchg P`, on the folder the unmount uncovered, confirmed by reading the
+   flag back. Once confirmed, the guard is never undone: a later failure leaves the volume
+   off P, exactly when the guard should stay, and a mount over an immutable folder still
+   works. Only a read-back that fails after the command ran prints
+   `sudo chflags -h nouchg P`, marked as that step's command. Refused first if the folder holds
+   anything, which the guard would freeze and the mount would hide: the run names the
+   entries and says to move them out of P (clearing the guard first, with
+   `sudo chflags -h nouchg P`, if the folder is immutable already), run the recovery
+   commands, which mount the volume again, and guard again. A folder already immutable
+   is left as it is, the run says so, and the step needs no undo.
+3. `sudo diskutil mount -mountOptions nobrowse -mountPoint P <uuid>`, confirmed by
+   `st_dev` and the `VolumeUUID` at P, as setup's step 9 is; its recovery is
+   `sudo diskutil unmount P`.
+
+**With nothing mounted at P,** the plan is step 2 alone, and the volume is left unmounted,
+as it was found.
+
+A failed step prints `FAILED at step N` and the recovery commands of the completed steps,
+most recent first, and runs none of them (below); a failure after step 1 lists the mount
+that puts the volume back at P. Once every step has completed, the run says what it left
+and prints the `status` command to check with. `status` reads the guard only while nothing
+is mounted at P, so `mount point guard` reads ok whenever the volume is next not mounted.
 
 ## Exit codes
 
@@ -330,13 +399,13 @@ When a step fails, the run prints `FAILED at step N`, then the undo command of e
 completed step, most recent first. If the failed step's own command ran but its confirm did
 not see the result (a volume the confirm could not find, say), that step's undo prints first,
 marked `# step N's command ran`, because the command may have changed something. Typical
-lines are `sudo diskutil unmount P`, `rmdir P && mv <aside> P`, `sudo diskutil apfs
-deleteVolume <uuid>`, and `sudo cp <fstab>.apfs_tm_snapfree.bak <fstab>`, each with the real
-UUIDs and paths learned by then. None is run automatically: a half-finished state is better
-judged by a person than by an undo that guesses at it.
+lines are `sudo diskutil unmount P`, `sudo chflags -h nouchg P`, `rmdir P && mv <aside> P`,
+`sudo diskutil apfs deleteVolume <uuid>`, and `sudo cp -- <fstab>.apfs_tm_snapfree.bak <fstab>`,
+each with the real UUIDs and paths learned by then. None is run automatically: a
+half-finished state is better judged by a person than by an undo that guesses at it.
 
 Teardown's step 2, which removes the volume's Time Machine exclusion, prints a comment
-instead of an undo. Until step 6 removes P's fstab line, diskutil applies that line's
+instead of an undo. Until step 7 removes P's fstab line, diskutil applies that line's
 `nobrowse` to a mount of the volume even when it is given no `-mountOptions`, so no mount
 this tool prints is visible; and `sudo tmutil addexclusion -v P` exits 0 and adds nothing on a
 `nobrowse` mount (see *Time Machine's exclusions* below). Nothing is lost meanwhile: Time
@@ -360,15 +429,16 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
 - **The new volume is not encrypted**, even with FileVault on: a volume mounted at boot cannot
   ask for a password. Setup and resize say so before their steps when FileVault is on. Do not
   put anything there that needs encryption at rest.
-- **Full Disk Access.** macOS refuses `sudo tmutil addexclusion -v` (setup's step 6,
+- **Full Disk Access.** macOS refuses `sudo tmutil addexclusion -v` (setup's step 7,
   resize's step 7) unless the terminal app running the tool has Full Disk Access, and
   teardown's `removeexclusion -v` (step 2) is taken to need it too, as does reading Time
   Machine's list of excluded volumes, under `sudo`, which confirms those steps and is
   `resize --finish`'s step 3. The refusal would come only after the earlier steps had run, so
-  setup, resize, `resize --finish` and teardown check first, after
-  validation: they read one byte of `/Library/Preferences/com.apple.TimeMachine.plist` as
-  you. Its mode lets anyone read it, but macOS refuses the read ("Operation not permitted")
-  without the grant. Refused, an `--apply` run stops before step 1 with exit `2`, naming the
+  setup, resize, `resize --finish` and teardown check first, after validation (guard runs
+  none of those steps and makes no check): they read one byte of
+  `/Library/Preferences/com.apple.TimeMachine.plist` as you. Its mode lets anyone read it,
+  but macOS refuses the read ("Operation not permitted") without the grant.
+  Refused, an `--apply` run stops before step 1 with exit `2`, naming the
   app (Terminal, or whatever `TERM_PROGRAM` calls it) and where to grant it, System Settings >
   Privacy & Security > Full Disk Access, after which the app must be quit and reopened. A dry
   run prints the same as a warning and still lists its steps. With no such file (Time
@@ -392,10 +462,10 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
 - **Every mount but a new volume's first is `nobrowse`.** Each `diskutil mount` the tool runs
   or prints, recovery lines included, passes `-mountOptions nobrowse`, so the volume does not
   show in Finder and is not browsed by Spotlight, except a new volume's first mount (setup's
-  step 3, resize's step 3). That one is visible, because the exclusion does not take on a
+  step 4, resize's step 3). That one is visible, because the exclusion does not take on a
   `nobrowse` mount, and lasts only until the remount after the Spotlight marker, which mounts
   the volume `nobrowse` for good. diskutil already applies the fstab line's options to a
-  volume that has one, but setup's volume has none until step 10, and resize's temporary mount
+  volume that has one, but setup's volume has none until step 11, and resize's temporary mount
   never does.
 - **Spotlight is kept off by a marker.** `mdutil -i off` alone left a fresh volume reading
   "unknown indexing state" on current macOS. An empty `.metadata_never_index` at the volume's
@@ -410,8 +480,8 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
   tool has just made, even after `mdutil -i off`, and diskutil then refuses to unmount it,
   "dissented by" mds; it was seen only on a mount that was not `nobrowse`, which a new
   volume's first mount now is, and that is the mount the remounts unmount. So when an
-  unmount (the remounts, setup's step 8 and resize's step 9; resize's steps 12 and 14;
-  teardown's step 3) is refused with text saying it was dissented or the resource was busy,
+  unmount (the remounts, setup's step 9 and resize's step 9; resize's steps 12 and 14;
+  teardown's step 3; guard's step 1) is refused with text saying it was dissented or the resource was busy,
   the tool reads whether the folder is still mounted, waits 1, 2, 4, 8, and then 16 seconds
   between tries, about half a minute in all, and stops as soon as the folder is unmounted.
   Any other refusal fails at once. Still busy after the last try, the step fails as any other
@@ -427,7 +497,21 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
   volume's Trash and the Versions history of documents on it included, is not carried across;
   empty the Trash or move what you need out first.
 - **After a reboot, run `status`.** A volume that fails to mount does so silently, and
-  whatever writes to the path then writes into the hidden folder underneath.
+  whatever writes to the path then writes into the hidden folder underneath, on the parent
+  volume and inside its snapshots, unless that folder is guarded.
+- **The empty mount point is guarded.** Setup's step 3 makes the folder the volume mounts
+  over immutable (`chflags uchg`), so while the volume is not mounted a write to P fails with
+  "Operation not permitted" instead of landing on the parent volume. The flag stays on the
+  folder under the mount, and mounting over an immutable folder still works: a live probe on
+  macOS 27 mounted a disk image over one, wrote inside the mount, and after the detach saw a
+  write into the bare folder refused with `EPERM`. Teardown clears it (its step 4); resize
+  never touches that folder's flag, and its old and new volumes mount over the same guarded
+  folder. `--no-guard` is for a caller that must be able to write into the bare folder. A
+  volume set up without the guard (before it existed, or with `--no-guard`) has none, and
+  `status` says so whenever the volume is not mounted, naming the `--mode guard` command
+  that adds it (see [Guard](#guard---mode-guard---path-p)): the flag cannot be set through
+  the mount, so that mode unmounts the volume, guards the folder, and mounts the volume
+  again, or guards the folder where it is when nothing is mounted.
 
 ## Trying it on a throwaway folder
 
@@ -443,8 +527,8 @@ python3 apfs_tm_snapfree.py --mode setup --path "$HOME/snapfree-trial" --quota 2
 python3 apfs_tm_snapfree.py --mode status --path "$HOME/snapfree-trial"
 ```
 
-The first `setup` prints its twelve steps and changes nothing; the second performs them, asking
-for your password once for sudo; `status` should print eight `ok` lines and exit `0`.
+The first `setup` prints its thirteen steps and changes nothing; the second performs them,
+asking for your password once for sudo; `status` should print nine `ok` lines and exit `0`.
 Restart, and run `status` again to see the fstab line mount the volume at boot.
 
 Then give the volume a larger quota, check that the data came across, and delete the old
@@ -460,10 +544,10 @@ python3 apfs_tm_snapfree.py --mode status --path "$HOME/snapfree-trial"
 ```
 
 The first `resize` prints its seventeen steps and changes nothing; the second performs them
-and keeps the old volume, its data intact. The `status` after it prints seven `ok` lines and
+and keeps the old volume, its data intact. The `status` after it prints eight `ok` lines and
 a last one, `WARN retired volume pending`, naming the `--finish` command, and exits `1`.
 `cat` should print `hello`, read from the new volume, before anything is deleted. `--finish`
-performs its three steps and deletes the old volume, and the last `status` prints eight `ok`
+performs its three steps and deletes the old volume, and the last `status` prints nine `ok`
 lines again. Run `--finish` before
 you next restart: the old volume has no fstab line, so a restart may mount it under
 `/Volumes`, and `--finish` then refuses until it is unmounted (see

@@ -1,0 +1,3 @@
+Guard: nothing is mounted at <tmp>/throwaway, so make the folder immutable (chflags uchg) where it is; the volume is left unmounted.
+  1. sudo chflags -h uchg <tmp>/throwaway (unless it is already immutable)
+Dry run: nothing was changed. Re-run with --apply to perform these steps.

@@ -1,5 +1,6 @@
 ok fstab line: UUID=00000000-0000-4000-8000-000000000001 at <tmp>/throwaway
 FAIL mounted: nothing is mounted at <tmp>/throwaway: it is on its parent's volume
+WARN mount point guard: the empty mount point is not guarded, so a write to <tmp>/throwaway lands on the parent volume; guard it with python3 apfs_tm_snapfree.py --mode guard --path <tmp>/throwaway --apply --fstab <tmp>/fstab
 WARN right volume: skipped (not mounted)
 WARN Time Machine excluded: skipped (not mounted)
 WARN Spotlight off: skipped (not mounted)

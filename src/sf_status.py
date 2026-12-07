@@ -1,4 +1,4 @@
-"""``--mode status``: eight read-only checks that a folder's own volume is set up right.
+"""``--mode status``: nine read-only checks that a folder's own volume is set up right.
 
 Each check prints one line, ``ok|WARN|FAIL <check>: <detail>``. FAIL means the state
 is known to be wrong; WARN means it needs a look but is not known to be wrong (no quota,
@@ -7,10 +7,12 @@ A host command that fails inside a check becomes that check's FAIL line rather t
 ending the run, so one denied read still leaves the other checks reported.
 
 When nothing is mounted at the folder, the volume checks are skipped: they would read
-the parent volume and report on the wrong thing.
+the parent volume and report on the wrong thing. The mount-point guard check is the
+other way round: it reads the folder's flag only then, since a mount hides it.
 
 Status never changes anything: it runs only ``diskutil info``, ``diskutil apfs list``,
-``tmutil isexcluded`` and ``mdutil -s``, and never ``sudo``.
+``tmutil isexcluded`` and ``mdutil -s``, reads the folder's flags with ``lstat``, and
+never runs ``sudo``.
 
 Entry point assumptions: ``run_status`` is the ``MODES`` handler; ``opts.path`` is
 already resolved through symlinks, and every host read goes through ``host``.
@@ -18,22 +20,19 @@ already resolved through symlinks, and every host read goes through ``host``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, TextIO
 
 import sf_commands
 import sf_fstab
+import sf_guard
 import sf_macos
+from sf_check import FAIL, OK, WARN, CheckLine
 from sf_errors import EXIT_FAIL, EXIT_OK, EXIT_USAGE, ToolError
 from sf_host import Host
 from sf_options import Options
 from sf_size import format_size
 
-#: The three levels a check line opens with.
-OK = "ok"
-WARN = "WARN"
-FAIL = "FAIL"
 #: The checks, in the order they print.
 FSTAB_LINE = "fstab line"
 MOUNTED = "mounted"
@@ -47,20 +46,6 @@ RETIRED_PENDING = "retired volume pending"
 _NOT_MOUNTED = "skipped (not mounted)"
 _NO_APFS_INFO = "skipped (no APFS volume info)"
 _PERCENT = 100
-
-
-@dataclass(frozen=True)
-class CheckLine:
-    """One check's verdict: its level, its name and what it found."""
-
-    level: str
-    check: str
-    detail: str
-
-    def render(self) -> str:
-        """The line as printed; a multi-line detail is folded onto one line."""
-        detail = " ".join(self.detail.splitlines())
-        return f"{self.level} {self.check}: {detail}"
 
 
 def _guarded(check: str, read: Callable[[], CheckLine]) -> CheckLine:
@@ -87,7 +72,7 @@ def _mounted_check(host: Host, path: Path) -> CheckLine:
 def _right_volume_check(
     host: Host, path: Path, entry: sf_fstab.FstabEntry
 ) -> tuple[CheckLine, Optional[sf_macos.ApfsInfo]]:
-    """Check 3: the mounted volume is the fstab's; also its APFS info, if readable."""
+    """Check 4: the mounted volume is the fstab's; also its APFS info, if readable."""
     try:
         info = sf_macos.volume_info(host, path)
         apfs = sf_macos.require_apfs(info, path)
@@ -103,7 +88,7 @@ def _right_volume_check(
 
 
 def _excluded_line(host: Host, path: Path) -> CheckLine:
-    """Check 4: Time Machine excludes *path*.
+    """Check 5: Time Machine excludes *path*.
 
     It proves the outcome, not its cause: Time Machine treats a volume mounted nobrowse
     as excluded with or without an exclusion of its own, and ``isexcluded`` says so.
@@ -116,7 +101,7 @@ def _excluded_line(host: Host, path: Path) -> CheckLine:
 
 
 def _spotlight_line(host: Host, path: Path) -> CheckLine:
-    """Check 5: Spotlight does not index the volume; unclear mdutil text is unknown."""
+    """Check 6: Spotlight does not index the volume; unclear mdutil text is unknown."""
     disabled = sf_macos.spotlight_disabled(host, path)
     if disabled is None:
         return CheckLine(WARN, SPOTLIGHT_OFF, "unknown: mdutil -s said neither")
@@ -126,7 +111,7 @@ def _spotlight_line(host: Host, path: Path) -> CheckLine:
 
 
 def _ownership_line(apfs: sf_macos.ApfsInfo) -> CheckLine:
-    """Check 6: the volume honors file ownership."""
+    """Check 7: the volume honors file ownership."""
     if apfs.ownership_enabled:
         return CheckLine(OK, OWNERSHIP, "ownership is enabled")
     return CheckLine(FAIL, OWNERSHIP, "ownership is ignored on this volume")
@@ -139,7 +124,7 @@ def _quota_detail(in_use: int, quota: int) -> str:
 
 
 def _quota_line(host: Host, uuid: str, warn_percent: int) -> CheckLine:
-    """Check 7: the volume's use against its quota, from ``diskutil apfs list``."""
+    """Check 8: the volume's use against its quota, from ``diskutil apfs list``."""
     found = sf_macos.find_volume(sf_macos.apfs_containers(host), uuid)
     if found is None:
         return CheckLine(
@@ -160,7 +145,7 @@ def _quota_line(host: Host, uuid: str, warn_percent: int) -> CheckLine:
 def _apfs_checks(
     host: Host, apfs: Optional[sf_macos.ApfsInfo], warn_percent: int
 ) -> list[CheckLine]:
-    """Checks 6 and 7, which need the volume's APFS info, or their skip lines."""
+    """Checks 7 and 8, which need the volume's APFS info, or their skip lines."""
     if apfs is None:
         return [
             CheckLine(WARN, check, _NO_APFS_INFO) for check in (OWNERSHIP, QUOTA_USE)
@@ -175,15 +160,23 @@ def _apfs_checks(
 def _volume_checks(
     opts: Options, host: Host, entry: sf_fstab.FstabEntry
 ) -> list[CheckLine]:
-    """Checks 2 to 7: the mount, then what the mounted volume reports."""
+    """Checks 2 to 8: the mount, its guard, then what the mounted volume reports."""
     path = opts.path
     mounted = _mounted_check(host, path)
+    guard = sf_guard.guard_check(
+        path, host.flags_of, mounted=mounted.level == OK, fstab=opts.fstab
+    )
     if mounted.level != OK:
         skipped = (RIGHT_VOLUME, TM_EXCLUDED, SPOTLIGHT_OFF, OWNERSHIP, QUOTA_USE)
-        return [mounted, *(CheckLine(WARN, check, _NOT_MOUNTED) for check in skipped)]
+        return [
+            mounted,
+            guard,
+            *(CheckLine(WARN, check, _NOT_MOUNTED) for check in skipped),
+        ]
     volume, apfs = _right_volume_check(host, path, entry)
     return [
         mounted,
+        guard,
         volume,
         _guarded(TM_EXCLUDED, lambda: _excluded_line(host, path)),
         _guarded(SPOTLIGHT_OFF, lambda: _spotlight_line(host, path)),
@@ -192,7 +185,7 @@ def _volume_checks(
 
 
 def _retired_check(text: str, path: Path, fstab: Path) -> CheckLine:
-    """Check 8: no volume a resize retired is still waiting for ``--finish``."""
+    """Check 9: no volume a resize retired is still waiting for ``--finish``."""
     marker = sf_fstab.marker_for(text, path)
     if marker is None:
         return CheckLine(OK, RETIRED_PENDING, "none")
@@ -210,7 +203,7 @@ def _not_configured(opts: Options) -> CheckLine:
 
 
 def run_status(opts: Options, host: Host, out: TextIO) -> int:
-    """Print the eight checks; exit 0 all ok, 1 any WARN or FAIL, 2 not configured."""
+    """Print the nine checks; exit 0 all ok, 1 any WARN or FAIL, 2 not configured."""
     text = sf_fstab.read_fstab(host, opts.fstab)
     entry = sf_fstab.entry_for(text, opts.path)
     if entry is None:

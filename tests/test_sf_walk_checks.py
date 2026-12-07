@@ -7,6 +7,7 @@ entry by entry, so a copy that lost an empty folder or renamed a file never pass
 
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,8 +49,18 @@ class PrivateEntriesTest(_TreeCase):
 
     def test_a_user_owned_trashes_folder_is_refused(self) -> None:
         (self.root / ".Trashes").mkdir()
-        with self.assertRaises(ToolError) as caught:
-            sf_walk.check_private_entries(self.root)
+        if sys.platform == "win32":
+            # Windows st_uid is always 0 (_ROOT_UID); stand in a non-root owner.
+            def user_lstat(path: object) -> os.stat_result:
+                raw = list(os.lstat(path))  # type: ignore[arg-type]
+                raw[4] = 501
+                return os.stat_result(raw)
+
+            with self.assertRaises(ToolError) as caught:
+                sf_walk.check_private_entries(self.root, lstat=user_lstat)
+        else:
+            with self.assertRaises(ToolError) as caught:
+                sf_walk.check_private_entries(self.root)
         text = str(caught.exception)
         self.assertIn(str(self.root / ".Trashes"), text)
         self.assertIn("is not the macOS-managed folder of that name", text)
@@ -243,8 +254,21 @@ class ManifestTest(_TreeCase):
 
     def test_an_unreadable_subfolder_is_a_tool_error(self) -> None:
         tree = self._tree(self.root / "one")
-        (tree / "sub").chmod(0)
-        self.addCleanup((tree / "sub").chmod, 0o700)
+        sub = tree / "sub"
+        if sys.platform == "win32":
+            real_scandir = os.scandir
+
+            def deny(path: object = ".") -> object:
+                if os.path.realpath(str(path)) == os.path.realpath(sub):
+                    raise PermissionError(13, "denied", str(path))
+                return real_scandir(path)  # type: ignore[call-overload]
+
+            with mock.patch.object(os, "scandir", side_effect=deny):
+                with self.assertRaises(ToolError):
+                    sf_walk.tree_manifest(tree)
+            return
+        sub.chmod(0)
+        self.addCleanup(sub.chmod, 0o700)
         with self.assertRaises(ToolError):
             sf_walk.tree_manifest(tree)
 

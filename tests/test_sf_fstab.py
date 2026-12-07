@@ -6,6 +6,7 @@ the rewrite runs are answered by the scripted host, which performs them on those
 
 import os
 import random
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -115,7 +116,7 @@ class EntryForTest(_TempCase):
         text = sf_fstab.render_line(UUID_A, target) + "\n"
         entry = sf_fstab.entry_for(text, target)
         assert entry is not None
-        self.assertEqual(entry.mount_point, str(target))
+        self.assertEqual(entry.mount_point, target.as_posix())
 
 
 class RenderAddTest(_TempCase):
@@ -190,7 +191,7 @@ class RetiredMarkerTest(_TempCase):
         )
         self.assertEqual(
             sf_fstab.parse_markers(text),
-            [sf_fstab.RetiredMarker(UUID_A, str(target))],
+            [sf_fstab.RetiredMarker(UUID_A, target.as_posix())],
         )
         self.assertEqual(sf_fstab.parse_entries(text), [])
 
@@ -244,7 +245,31 @@ class SharedHelpersTest(_TempCase):
         fstab = self.tmp / "fs tab"
         self.assertEqual(
             sf_fstab.restore_command(fstab),
-            f"sudo cp '{fstab}.apfs_tm_snapfree.bak' '{fstab}'",
+            f"sudo cp -- '{fstab}.apfs_tm_snapfree.bak' '{fstab}'",
+        )
+
+    def test_control_chars_and_unicode_whitespace_cannot_split_fstab(self) -> None:
+        for ch in ("\r", "\v", "\f", "\x7f"):
+            encoded = sf_fstab.encode_field(f"/a{ch}b")
+            self.assertNotIn(ch, encoded)
+            self.assertEqual(sf_fstab.decode_field(encoded), f"/a{ch}b")
+        with self.assertRaises(ValueError):
+            sf_fstab.add_line("", "UUID=1 /a\rb apfs rw,nobrowse")
+        # Non-breaking space is not an ASCII field separator.
+        entries = sf_fstab.parse_entries("UUID=1 /a\xa0b apfs rw,nobrowse\n")
+        self.assertEqual(entries[0].mount_point, "/a\xa0b")
+        # A CR inside a marker does not inject a second fstab line.
+        text = f"{sf_fstab.MARKER_PREFIX}1 for /a\rUUID=EVIL /b apfs rw\n"
+        self.assertEqual(sf_fstab.parse_entries(text), [])
+        # A decoded NUL byte never crashes same_path.
+        self.assertFalse(sf_fstab.same_path(sf_fstab.decode_field("/a\\000b"), "/a"))
+        # Empty text splits cleanly in keepends path too.
+        with self.assertRaises(ToolError):
+            sf_fstab.remove_entry("", Path("/a"))
+        # Trailing text without a final newline is preserved by keepends splitting.
+        self.assertEqual(
+            sf_fstab.remove_entry("UUID=1 /a apfs rw\nUUID=2 /b apfs rw", Path("/a")),
+            "UUID=2 /b apfs rw",
         )
 
 
@@ -297,7 +322,6 @@ class ReplaceFstabTest(_TempCase):
         self.assertEqual(
             self.fake.calls,
             [
-                ("sudo", "cp", str(self.fstab), str(backup)),
                 (
                     "sudo",
                     "install",
@@ -307,6 +331,20 @@ class ReplaceFstabTest(_TempCase):
                     "root",
                     "-g",
                     "wheel",
+                    "--",
+                    str(self.fstab),
+                    str(backup),
+                ),
+                (
+                    "sudo",
+                    "install",
+                    "-m",
+                    "0644",
+                    "-o",
+                    "root",
+                    "-g",
+                    "wheel",
+                    "--",
                     str(temp),
                     str(sf_fstab.staged_path(self.fstab)),
                 ),
@@ -314,6 +352,7 @@ class ReplaceFstabTest(_TempCase):
                     "sudo",
                     "mv",
                     "-f",
+                    "--",
                     str(sf_fstab.staged_path(self.fstab)),
                     str(self.fstab),
                 ),
@@ -365,16 +404,35 @@ class ReplaceFstabTest(_TempCase):
 
     def test_describe_rewrite_shows_each_command_with_a_temp_placeholder(self) -> None:
         described = sf_fstab.describe_rewrite(self.fstab, backup=True)
+        q = shlex.quote
         self.assertEqual(
             described,
             [
-                f"sudo cp {self.fstab} {sf_fstab.backup_path(self.fstab)}",
-                "sudo install -m 0644 -o root -g wheel <temp> "
-                f"{sf_fstab.staged_path(self.fstab)}",
-                f"sudo mv -f {sf_fstab.staged_path(self.fstab)} {self.fstab}",
+                "sudo install -m 0644 -o root -g wheel -- "
+                f"{q(str(self.fstab))} {q(str(sf_fstab.backup_path(self.fstab)))}",
+                "sudo install -m 0644 -o root -g wheel -- <temp> "
+                f"{q(str(sf_fstab.staged_path(self.fstab)))}",
+                f"sudo mv -f -- {q(str(sf_fstab.staged_path(self.fstab)))} "
+                f"{q(str(self.fstab))}",
             ],
         )
         self.assertEqual(len(sf_fstab.describe_rewrite(self.fstab, backup=False)), 2)
+
+    def test_replace_fstab_refuses_preexisting_symlink_backup_or_stage(self) -> None:
+        target = self.tmp / "target"
+        target.write_bytes(b"secret\n")
+        for side in (
+            sf_fstab.backup_path(self.fstab),
+            sf_fstab.staged_path(self.fstab),
+        ):
+            side.symlink_to(target)
+            try:
+                with self.assertRaises(ToolError) as caught:
+                    sf_fstab.replace_fstab(self.fake, self.fstab, "new\n")
+                self.assertIn("is a symlink", str(caught.exception))
+            finally:
+                side.unlink()
+        self.assertEqual(self.fake.calls, [])
 
     def test_describe_rewrite_still_quotes_a_path_that_needs_it(self) -> None:
         spaced = self.tmp / "fs tab"

@@ -27,6 +27,7 @@ every command and every wait goes through the ``Host`` handed in.
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -93,7 +94,7 @@ def _holder(result: RunResult, where: Path) -> str:
     """Who holds the volume, as diskutil named it, or how to find out."""
     found = _DISSENTER.search(_said(result))
     if found is None:
-        return _HELD_UNNAMED.format(where=where)
+        return _HELD_UNNAMED.format(where=shlex.quote(str(where)))
     return _HELD_BY.format(who=found.group(1).strip())
 
 

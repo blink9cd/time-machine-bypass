@@ -24,6 +24,7 @@ from sf_size import format_size
 from sf_walk import NEVER_INDEX, VOLUME_PRIVATE
 from tests.fake_host import FAKE_CONTAINER, FAKE_STAMP
 from tests.resize_fixture import (
+    FOLDER_MODE_ARG,
     GB,
     IN_USE,
     NEW,
@@ -159,6 +160,7 @@ class ValidateResizeTest(ResizeCase):
     def test_a_user_made_trashes_folder_is_refused(self) -> None:
         # The copy leaves the name out, so a folder the user made under it would
         # stay behind on the old volume, which --finish deletes.
+        self.as_user_made()
         (self.path / ".Trashes").mkdir()
         self._refused(
             str(self.path / ".Trashes"), "not the macOS-managed folder of that name"
@@ -178,36 +180,46 @@ class ResizeDryRunTest(ResizeCase):
 
     def test_the_dry_run_prints_every_step_and_changes_nothing(self) -> None:
         temp, path, fstab = self.temp, self.path, self.fstab
+        qt, qp, qf = (
+            shlex.quote(str(temp)),
+            shlex.quote(str(path)),
+            shlex.quote(str(fstab)),
+        )
+
+        def q(value: object) -> str:
+            return shlex.quote(str(value))
+
         steps = [
             f"sudo diskutil apfs addVolume {FAKE_CONTAINER} APFS {NEW_NAME} "
             "-quota 20g -nomount",
-            f"mkdir {temp}",
-            f"sudo diskutil mount -mountPoint {temp} <new-volume-uuid>",
-            f"if the new volume ignores ownership: sudo diskutil enableOwnership {temp}",
-            f"sudo chown {self.owner} {temp}",
-            f"sudo chmod 750 {temp}",
-            f"sudo tmutil addexclusion -v {temp}",
-            f"touch {temp}/{NEVER_INDEX} (as you: an empty file that keeps "
+            f"mkdir {qt}",
+            f"sudo diskutil mount -mountPoint {qt} <new-volume-uuid>",
+            f"if the new volume ignores ownership: sudo diskutil enableOwnership {qt}",
+            f"sudo chown {self.owner} {qt}",
+            f"sudo chmod {FOLDER_MODE_ARG} {qt}",
+            f"sudo tmutil addexclusion -v {qt}",
+            f"touch {q(temp / NEVER_INDEX)} (as you: an empty file that keeps "
             "Spotlight off the volume once it mounts again)",
-            f"sudo diskutil unmount {temp} && sudo diskutil mount -mountOptions "
-            f"nobrowse -mountPoint {temp} <new-volume-uuid>",
-            f"sudo mdutil -i off {temp}",
+            f"sudo diskutil unmount {qt} && sudo diskutil mount -mountOptions "
+            f"nobrowse -mountPoint {qt} <new-volume-uuid>",
+            f"sudo mdutil -i off {qt}",
             f"copy each entry at the top of {path} into {temp}, all but the "
             f"volume's own {_PRIVATE} and this tool's {NEVER_INDEX} (as listed when "
             "this step prints):\n"
-            f"       ditto {path}/a.txt {temp}/a.txt\n"
-            f"       ln -s -- a.txt {temp}/link\n"
-            f"       ditto {path}/sub {temp}/sub",
-            f"sudo diskutil unmount {temp}",
-            f"rmdir {temp}",
-            f"sudo diskutil unmount {path}",
-            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {path} "
+            f"       ditto {q(path / 'a.txt')} {q(temp / 'a.txt')}\n"
+            f"       ln -s -- a.txt {q(temp / 'link')}\n"
+            f"       ditto {q(path / 'sub')} {q(temp / 'sub')}",
+            f"sudo diskutil unmount {qt}",
+            f"rmdir {qt}",
+            f"sudo diskutil unmount {qp}",
+            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {qp} "
             "<new-volume-uuid>",
             f"in {fstab}, name the new volume on the line for {path} and add a "
-            f"marker retiring {OLD}: sudo cp {fstab} {fstab}.apfs_tm_snapfree.bak; "
-            f"sudo install -m 0644 -o root -g wheel <temp> "
-            f"{fstab}.apfs_tm_snapfree.new; "
-            f"sudo mv -f {fstab}.apfs_tm_snapfree.new {fstab}",
+            f"marker retiring {OLD}: sudo install -m 0644 -o root -g wheel -- {qf} "
+            f"{q(f'{fstab}.apfs_tm_snapfree.bak')}; "
+            f"sudo install -m 0644 -o root -g wheel -- <temp> "
+            f"{q(f'{fstab}.apfs_tm_snapfree.new')}; "
+            f"sudo mv -f -- {q(f'{fstab}.apfs_tm_snapfree.new')} {qf}",
             f"keep the old volume {OLD}, its data intact, until the new one is "
             "checked; it has no fstab line, so a restart may mount it under "
             "/Volumes, and --finish then prints the command to unmount it; delete "
@@ -282,10 +294,11 @@ class ResizeApplyTest(ResizeCase):
             tuple(argv["unmount path"]),
             tuple(argv["mount path"]),
             *reads(self.path),
-            ("sudo", "cp", fstab, f"{fstab}.apfs_tm_snapfree.bak"),
-            ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel")
+            ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", "--")
+            + (fstab, f"{fstab}.apfs_tm_snapfree.bak"),
+            ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", "--")
             + (str(self.fake.temps[0]), staged),
-            ("sudo", "mv", "-f", staged, fstab),
+            ("sudo", "mv", "-f", "--", staged, fstab),
         ]
 
     def test_apply_runs_every_step_in_order_and_retires_the_old_volume(self) -> None:
@@ -298,11 +311,12 @@ class ResizeApplyTest(ResizeCase):
         self.assertEqual((entry.volume_id, marker.uuid), (NEW, OLD))
         self.assertTrue(fstab.startswith("# local\n"))
         self.assertFalse(os.path.lexists(self.temp))
+        qt = shlex.quote(str(self.temp))
         self.assertIn(
-            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {self.temp} {NEW}",
+            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {qt} {NEW}",
             text,
         )
-        self.assertIn(f"sudo diskutil mount -mountPoint {self.temp} {NEW}", text)
+        self.assertIn(f"sudo diskutil mount -mountPoint {qt} {NEW}", text)
         self.assertEqual(self.excluded_uuids, [OLD, NEW])
         self.assertIn(_finish_command(self.path, self.fstab), text)
         self.assertIn("Done: all 17 steps completed.", text)

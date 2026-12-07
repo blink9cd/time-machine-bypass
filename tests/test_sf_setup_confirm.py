@@ -8,10 +8,14 @@ again. Shares ``ApplyFixture`` with ``test_sf_setup_apply.py``.
 from __future__ import annotations
 
 import os
+import stat
+import sys
 from pathlib import Path
 from typing import Callable, List
+from unittest import mock
 
 import sf_fstab
+import sf_setup
 from sf_errors import EXIT_FAIL, EXIT_OK
 from sf_walk import NEVER_INDEX
 from tests import tm_prefs
@@ -37,9 +41,9 @@ class SpotlightMarkerTest(ApplyFixture):
         self.assertEqual(seen, [b""])
         self.assertEqual((self.folder / NEVER_INDEX).read_bytes(), b"")
         self.assertFalse((self.aside / NEVER_INDEX).exists())
-        self.assertIn(f"  7. touch {self.folder / NEVER_INDEX} ", out)
+        self.assertIn(f"  8. touch {q(self.folder / NEVER_INDEX)} ", out)
         self.assertIn(
-            f"  8. sudo diskutil unmount {q(self.folder)} && sudo diskutil mount "
+            f"  9. sudo diskutil unmount {q(self.folder)} && sudo diskutil mount "
             f"-mountOptions nobrowse -mountPoint {q(self.folder)} {FAKE_UUID_2}",
             out,
         )
@@ -57,14 +61,15 @@ class SpotlightMarkerTest(ApplyFixture):
         self.fail_next("remount")
         code, out = self.run_setup(self.options(apply=True))
         self.assertEqual(code, EXIT_FAIL, out)
-        self.assertIn("FAILED at step 8:", out)
+        self.assertIn("FAILED at step 9:", out)
         recovery = out.split("Recovery, most recent first:\n", 1)[1].splitlines()
         self.assertEqual(
-            [line.strip() for line in recovery[:4]],
+            [line.strip() for line in recovery[:5]],
             [
                 f"sudo diskutil mount -mountOptions nobrowse -mountPoint "
-                f"{q(self.folder)} {FAKE_UUID_2}  # step 8's command ran",
+                f"{q(self.folder)} {FAKE_UUID_2}  # step 9's command ran",
                 f"sudo diskutil unmount {q(self.folder)}",
+                f"sudo chflags -h nouchg {q(self.folder)}",
                 f"rmdir {q(self.folder)} && mv {q(self.aside)} {q(self.folder)}",
                 f"sudo diskutil apfs deleteVolume {FAKE_UUID_2}",
             ],
@@ -73,7 +78,7 @@ class SpotlightMarkerTest(ApplyFixture):
 
     def test_entries_written_while_unmounted_stop_the_remount(self) -> None:
         # The mount would hide what reached the bare folder in between, and the copy
-        # reads only the aside: refuse, as step 3 does, and name what is there.
+        # reads only the aside: refuse, as step 4 does, and name what is there.
         self.script_apply()
 
         def unmount_then_write(argv: Argv) -> None:
@@ -84,7 +89,7 @@ class SpotlightMarkerTest(ApplyFixture):
         code, out = self.run_setup(self.options(apply=True))
         self.assertEqual(code, EXIT_FAIL, out)
         self.assertIn(
-            f"FAILED at step 8: {self.folder} holds late.txt, written while the "
+            f"FAILED at step 9: {self.folder} holds late.txt, written while the "
             f"volume was unmounted, which the mount would hide: move it into "
             f"{self.aside}, then run the recovery commands below",
             out,
@@ -94,7 +99,7 @@ class SpotlightMarkerTest(ApplyFixture):
         self.assertEqual(
             recovery[0].strip(),
             f"sudo diskutil mount -mountOptions nobrowse -mountPoint "
-            f"{q(self.folder)} {FAKE_UUID_2}  # step 8's command ran",
+            f"{q(self.folder)} {FAKE_UUID_2}  # step 9's command ran",
         )
 
 
@@ -117,6 +122,22 @@ class ConfirmTest(ApplyFixture):
             "  sudo diskutil apfs deleteVolume <new-volume-uuid>  # step 1's command ran",
             out.splitlines(),
         )
+
+    def test_a_guard_that_did_not_take(self) -> None:
+        self.script_apply()
+        self.fake.respond(self.argv("guard"), once=True)
+        out = self.run_failing()
+        self.assertIn(f"FAILED at step 3: {self.folder} is not immutable after", out)
+        recovery = out.split("Recovery, most recent first:\n", 1)[1].splitlines()
+        self.assertEqual(
+            [line.strip() for line in recovery[:3]],
+            [
+                f"sudo chflags -h nouchg {q(self.folder)}  # step 3's command ran",
+                f"rmdir {q(self.folder)} && mv {q(self.aside)} {q(self.folder)}",
+                f"sudo diskutil apfs deleteVolume {FAKE_UUID_2}",
+            ],
+        )
+        self.assertNotIn(self.argv("mount"), self.fake.calls)
 
     def test_two_volumes_of_the_name_listed(self) -> None:
         self.script_validation()
@@ -143,12 +164,34 @@ class ConfirmTest(ApplyFixture):
 
     def test_an_owner_or_mode_that_did_not_take(self) -> None:
         self.script_apply()
+        if sys.platform == "win32":
+            # Windows ignores chmod mode bits on directories; report 0700 from stat
+            # once chmod runs so the confirm check exercises its mismatch branch.
+            real_stat = os.stat
+            mode_changed = False
 
-        def wrong_mode(_argv: Argv) -> None:
-            os.chmod(self.folder, 0o700)
+            def wrong_mode(_argv: Argv) -> None:
+                nonlocal mode_changed
+                mode_changed = True
 
-        self.fake.respond(self.argv("chmod"), effect=wrong_mode, once=True)
-        self.assertIn("mode 0700 after chown and chmod", self.run_failing())
+            def fake_stat(path: object) -> os.stat_result:
+                res = real_stat(path)  # type: ignore[arg-type]
+                if mode_changed and Path(str(path)) == self.folder:
+                    raw = list(res)
+                    raw[0] = stat.S_IFMT(res.st_mode) | 0o700
+                    return os.stat_result(raw)
+                return res
+
+            self.fake.respond(self.argv("chmod"), effect=wrong_mode, once=True)
+            with mock.patch.object(sf_setup.os, "stat", side_effect=fake_stat):
+                self.assertIn("mode 0700 after chown and chmod", self.run_failing())
+        else:
+
+            def wrong_mode(_argv: Argv) -> None:
+                os.chmod(self.folder, 0o700)
+
+            self.fake.respond(self.argv("chmod"), effect=wrong_mode, once=True)
+            self.assertIn("mode 0700 after chown and chmod", self.run_failing())
 
     def test_spotlight_still_on(self) -> None:
         self.script_apply()
@@ -175,7 +218,7 @@ class ConfirmTest(ApplyFixture):
         self.fake.respond(self.argv("mdutil"), returncode=1, stderr=b"boom", once=True)
         self.fake.respond_mdutil(self.folder, "/x: something new", once=True)
         out = self.run_failing()
-        self.assertIn("FAILED at step 9:", out)
+        self.assertIn("FAILED at step 10:", out)
         self.assertIn("something new", out)
 
     def test_spotlight_status_that_reads_neither_way_is_let_through(self) -> None:
@@ -195,7 +238,7 @@ class ConfirmTest(ApplyFixture):
             self.fake, [FAKE_UUID_1], reads=tm_prefs.EVERY_POLL_READ
         )
         out = self.run_failing()
-        self.assertIn("FAILED at step 6:", out)
+        self.assertIn("FAILED at step 7:", out)
         self.assertIn(f"ExcludedVolumeUUIDs does not list {FAKE_UUID_2}", out)
 
     def test_the_exclusion_runs_while_the_volume_is_mounted_visible(self) -> None:
@@ -215,8 +258,8 @@ class ConfirmTest(ApplyFixture):
         self.fake.respond(["sudo", "mv", "-f"], prefix=True, once=True)
         out = self.run_failing()
         self.assertIn("does not mount", out)
-        restore = f"sudo cp {sf_fstab.backup_path(self.fstab)} {self.fstab}"
-        self.assertIn(f"  {restore}  # step 10's command ran", out.splitlines())
+        restore = f"sudo cp -- {q(sf_fstab.backup_path(self.fstab))} {q(self.fstab)}"
+        self.assertIn(f"  {restore}  # step 11's command ran", out.splitlines())
 
     def test_a_short_copy(self) -> None:
         self.script_apply()

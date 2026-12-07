@@ -41,7 +41,7 @@ class ProbeTest(_ProbeCase):
 
     def test_the_probe_reads_time_machines_preferences(self) -> None:
         self.assertEqual(
-            str(sf_privacy.TIME_MACHINE_PREFERENCES),
+            sf_privacy.TIME_MACHINE_PREFERENCES.as_posix(),
             "/Library/Preferences/com.apple.TimeMachine.plist",
         )
 

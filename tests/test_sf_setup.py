@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import os
 import shlex
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,7 +40,7 @@ QUOTA = 40 * 10**9
 #: The name setup derives for the folder "work".
 VOLUME = "snapfree-work"
 #: The folder's mode, distinctive so a recreated folder is seen to keep it.
-FOLDER_MODE = 0o750
+FOLDER_MODE = 0o777 if sys.platform == "win32" else 0o750
 #: A line the fstab already holds, so a rewrite is seen to keep it.
 EXISTING_LINE = "# an existing comment\n"
 
@@ -208,22 +209,23 @@ class DryRunTest(SetupFixture):
         for expected in (
             f"  1. sudo diskutil apfs addVolume {FAKE_CONTAINER} APFS {VOLUME} "
             "-quota 40g -nomount",
-            f"  2. mv {q(self.folder)} {q(self.aside)} && mkdir -m 0750 {q(self.folder)}",
-            f"  3. sudo diskutil mount -mountPoint {q(self.folder)} {placeholder}",
-            f"  4. sudo diskutil enableOwnership {q(self.folder)} "
+            f"  2. mv {q(self.folder)} {q(self.aside)} && mkdir -m {FOLDER_MODE:04o} {q(self.folder)}",
+            f"  3. sudo chflags -h uchg {q(self.folder)}",
+            f"  4. sudo diskutil mount -mountPoint {q(self.folder)} {placeholder}",
+            f"  5. sudo diskutil enableOwnership {q(self.folder)} "
             "(if ownership is ignored)",
-            f"  5. sudo chown {self.uid}:{self.gid} {q(self.folder)} "
-            f"&& sudo chmod 0750 {q(self.folder)}",
-            f"  6. sudo tmutil addexclusion -v {q(self.folder)}",
-            f"  7. touch {self.folder / NEVER_INDEX} (as you: an empty file that "
+            f"  6. sudo chown {self.uid}:{self.gid} {q(self.folder)} "
+            f"&& sudo chmod {FOLDER_MODE:04o} {q(self.folder)}",
+            f"  7. sudo tmutil addexclusion -v {q(self.folder)}",
+            f"  8. touch {q(self.folder / NEVER_INDEX)} (as you: an empty file that "
             "keeps Spotlight off the volume once it mounts again)",
-            f"  8. sudo diskutil unmount {q(self.folder)} && sudo diskutil mount "
+            f"  9. sudo diskutil unmount {q(self.folder)} && sudo diskutil mount "
             f"-mountOptions nobrowse -mountPoint {q(self.folder)} {placeholder}",
-            f"  9. sudo mdutil -i off {q(self.folder)}",
-            f"  10. add `UUID={placeholder} {self.folder} apfs rw,nobrowse` "
+            f"  10. sudo mdutil -i off {q(self.folder)}",
+            f"  11. add `UUID={placeholder} {self.folder.as_posix()} apfs rw,nobrowse` "
             f"to {self.fstab}:",
-            f"  11. ditto {q(f'{self.aside}/')} {q(f'{self.folder}/')}",
-            f"  12. keep {self.aside}, and print how to delete it after checking",
+            f"  12. ditto {q(f'{self.aside}/')} {q(f'{self.folder}/')}",
+            f"  13. keep {self.aside}, and print how to delete it after checking",
         ):
             self.assertIn(expected, out)
         for line in sf_fstab.describe_rewrite(self.fstab, backup=True):
@@ -234,11 +236,18 @@ class DryRunTest(SetupFixture):
         self.assertEqual(self.fstab.read_text(encoding="utf-8"), EXISTING_LINE)
         self.assertNotIn("not be encrypted", out)
 
+    def test_no_guard_leaves_the_guard_step_out(self) -> None:
+        self.script_validation()
+        _, out = self.run_setup(self.options(guard=False))
+        self.assertNotIn("chflags", out)
+        self.assertIn(f"  3. sudo diskutil mount -mountPoint {q(self.folder)} ", out)
+        self.assertIn(f"  12. keep {self.aside}", out)
+
     def test_an_absent_fstab_prints_no_backup(self) -> None:
         self.fstab.unlink()
         self.script_validation()
         _, out = self.run_setup(self.options())
-        self.assertNotIn("sudo cp", out)
+        self.assertNotIn(".apfs_tm_snapfree.bak", out)
         self.assertFalse(self.fstab.exists())
 
     def test_name_overrides_the_volume_name(self) -> None:

@@ -2,6 +2,42 @@
 
 Notable changes to this project, newest first.
 
+## 0.2.0 - 2026-12-06
+
+### Added
+
+- `setup` now makes the empty folder the volume mounts over immutable
+  (`sudo chflags -h uchg`) before the volume first mounts over it, so a write while the
+  volume is not mounted fails loudly instead of landing on the parent volume and inside
+  its snapshots. `--no-guard` leaves this step out. `teardown` clears the guard before
+  removing or moving the uncovered folder, and `status` gains a ninth check
+  (`mount point guard`) that reads the flag whenever nothing is mounted at the folder.
+- `--mode guard` gives a volume set up without the guard (before this release, or with
+  `--no-guard`) the same immutable mount point. A mounted volume is unmounted, guarded
+  if empty, and mounted again `nobrowse`; an unmounted folder is guarded where it is.
+  Any folder holding entries written while unmounted is refused so the next mount never
+  hides them.
+
+### Fixed
+
+- Hardened fstab handling and privileged commands: `replace_fstab` refuses pre-existing
+  symlinks at its backup or staging paths and backs up through `sudo install` with `--`;
+  `sudo mv`, `sudo cp`, and `sudo rm` pass `--` before paths; relative `--fstab`
+  arguments are resolved to absolute paths; fstab line splitting and field escaping
+  handle carriage returns, control characters, non-ASCII whitespace, and `\000` safely;
+  `chflags` passes `-h` so it never follows symlinks; `--mode guard` refuses symlinks
+  and re-checks emptiness before remounting; empty volume names or names starting with
+  `-` or containing `/` or control characters are refused; and `lsof +D` hints
+  shell-quote paths.
+- Made the test suites pass on Linux and Windows as well as macOS, using POSIX-style
+  paths in fstab lines and markers and platform-scoped coverage pragmas on POSIX-only
+  UID and GID reads.
+
+### Documentation
+
+- Documented the mount-point guard, `--no-guard`, and `--mode guard` in `README.md`, and
+  added guard checks and a `--mode guard` dry-run sample to `samples/README.md`.
+
 ## 0.1.4 - 2026-11-17
 
 ### Changed

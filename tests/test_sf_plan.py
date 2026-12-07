@@ -441,8 +441,9 @@ class CommentTextTest(unittest.TestCase):
     """A value printed inside a ``#`` recovery comment can never end the comment."""
 
     def test_a_newline_is_escaped_so_the_comment_stays_one_line(self) -> None:
-        text = sf_plan.comment_text(Path("/Volumes/x\nrm -rf /tmp/y ;"))
-        self.assertEqual(text, "/Volumes/x\\x0arm -rf /tmp/y ;")
+        path = Path("/Volumes/x\nrm -rf /tmp/y ;")
+        text = sf_plan.comment_text(path)
+        self.assertEqual(text, str(path).replace("\n", "\\x0a"))
         self.assertNotIn("\n", text)
 
     def test_every_control_character_is_escaped(self) -> None:

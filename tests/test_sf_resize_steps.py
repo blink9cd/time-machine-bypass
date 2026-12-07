@@ -28,7 +28,7 @@ from tests.resize_fixture import NEW, NEW_NAME, OLD, OTHER, ResizeCase
 
 _LISTING = ("diskutil", "apfs", "list", "-plist")
 _EXCLUDED_READ = tuple(sf_macos.EXCLUDED_UUIDS_ARGV)
-_MV = ("sudo", "mv", "-f")
+_MV = ("sudo", "mv", "-f", "--")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -74,13 +74,14 @@ class ResizeFailureTest(ResizeCase):
 
     def _cases(self) -> List[_Failure]:
         temp, path = self.temp, self.path
+        qt, qp = shlex.quote(str(temp)), shlex.quote(str(path))
         delete_new = f"sudo diskutil apfs deleteVolume {NEW}"
-        rmdir_temp = f"rmdir {temp}"
-        unmount_temp = f"sudo diskutil unmount {temp}"
+        rmdir_temp = f"rmdir {qt}"
+        unmount_temp = f"sudo diskutil unmount {qt}"
         remount_old = (
-            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {path} {OLD}"
+            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {qp} {OLD}"
         )
-        unmount_path = f"sudo diskutil unmount {path}"
+        unmount_path = f"sudo diskutil unmount {qp}"
         mounted = [unmount_temp, rmdir_temp, delete_new]
         refusing = self._refusing
         argvs = self.step_argvs()
@@ -270,8 +271,14 @@ class ResizeConfirmTest(ResizeCase):
         self.assertIn("FAILED at step 5:", out.getvalue())
 
     def test_a_mode_that_did_not_change(self) -> None:
-        self.ignore(self.step_argvs()["chmod"])
-        self._fails_at(6, "750")
+        job = sf_resize.validate_resize(self.options(apply=True), self.fake)
+        other = dataclasses.replace(job, mode=0o750)
+        self.ignore(["sudo", "chmod", "750", str(self.temp)])
+        out = io.StringIO()
+        code = sf_plan.run_plan(sf_resize.plan_resize(other, self.fake), True, out)
+        self.assertEqual(code, EXIT_FAIL)
+        self.assertIn("FAILED at step 6:", out.getvalue())
+        self.assertIn("750", out.getvalue())
 
     def test_a_remount_unmount_that_did_not_take(self) -> None:
         self.ignore(self.step_argvs()["unmount temp"])
@@ -347,7 +354,10 @@ class ResizeConfirmTest(ResizeCase):
     def test_an_fstab_rewrite_that_did_not_take(self) -> None:
         self.ignore(["sudo", "mv", "-f"], prefix=True)
         text = self._fails_at(16, "does not show the change")
-        restore = f"sudo cp {self.fstab}.apfs_tm_snapfree.bak {self.fstab}"
+        restore = (
+            f"sudo cp -- {shlex.quote(f'{self.fstab}.apfs_tm_snapfree.bak')} "
+            f"{shlex.quote(str(self.fstab))}"
+        )
         self.assertIn(
             f"Recovery, most recent first:\n  {restore}  # step 16's command ran\n",
             text,

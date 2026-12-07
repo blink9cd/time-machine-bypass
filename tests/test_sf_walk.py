@@ -1,6 +1,7 @@
 """Tests for counting the files and bytes under a folder."""
 
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,7 +42,9 @@ class TreeStatsTest(unittest.TestCase):
         # Two links, each its own lstat size (the length of its target string); the
         # 1000-byte file behind them is never counted.
         self.assertEqual(stats.files, 2)
-        expected = len(str(target)) + len(str(target.parent))
+        expected = (
+            os.lstat(tree / "to_file").st_size + os.lstat(tree / "to_dir").st_size
+        )
         self.assertEqual(stats.bytes, expected)
 
     def test_a_missing_folder_is_a_tool_error(self) -> None:
@@ -52,6 +55,18 @@ class TreeStatsTest(unittest.TestCase):
     def test_an_unreadable_subfolder_is_a_tool_error_not_a_silent_skip(self) -> None:
         self._write("locked/inner.txt", 3)
         locked = self.root / "locked"
+        if sys.platform == "win32":
+            real_scandir = os.scandir
+
+            def deny(path: object = ".") -> object:
+                if os.path.realpath(str(path)) == os.path.realpath(locked):
+                    raise PermissionError(13, "denied", str(path))
+                return real_scandir(path)  # type: ignore[call-overload]
+
+            with mock.patch.object(os, "scandir", side_effect=deny):
+                with self.assertRaises(ToolError):
+                    sf_walk.tree_stats(self.root)
+            return
         locked.chmod(0)
         self.addCleanup(locked.chmod, 0o700)
         with self.assertRaises(ToolError):
@@ -103,9 +118,25 @@ class VolumeRootTest(unittest.TestCase):
         )
 
     def test_volume_stats_skips_the_private_entries_at_the_top(self) -> None:
-        self.assertEqual(sf_walk.volume_stats(self.root), sf_walk.TreeStats(3, 12))
+        link_bytes = os.lstat(self.root / "link").st_size
+        self.assertEqual(
+            sf_walk.volume_stats(self.root), sf_walk.TreeStats(3, 7 + link_bytes)
+        )
 
     def test_tree_stats_still_refuses_the_unreadable_folder(self) -> None:
+        if sys.platform == "win32":
+            locked = self.root / ".fseventsd"
+            real_scandir = os.scandir
+
+            def deny(path: object = ".") -> object:
+                if os.path.realpath(str(path)) == os.path.realpath(locked):
+                    raise PermissionError(13, "denied", str(path))
+                return real_scandir(path)  # type: ignore[call-overload]
+
+            with mock.patch.object(os, "scandir", side_effect=deny):
+                with self.assertRaises(ToolError):
+                    sf_walk.tree_stats(self.root)
+            return
         with self.assertRaises(ToolError):
             sf_walk.tree_stats(self.root)
 
@@ -113,7 +144,10 @@ class VolumeRootTest(unittest.TestCase):
         nested = self.root / "sub" / ".fseventsd"
         nested.mkdir()
         (nested / "kept").write_bytes(b"123")
-        self.assertEqual(sf_walk.volume_stats(self.root), sf_walk.TreeStats(4, 15))
+        link_bytes = os.lstat(self.root / "link").st_size
+        self.assertEqual(
+            sf_walk.volume_stats(self.root), sf_walk.TreeStats(4, 10 + link_bytes)
+        )
 
     def test_the_copyable_entries_are_the_rest_sorted(self) -> None:
         self.assertEqual(sf_walk.volume_entries(self.root), ["a.txt", "link", "sub"])

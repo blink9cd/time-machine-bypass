@@ -77,9 +77,11 @@ class ParseOptionsTest(_CliCase):
                 "--fstab",
                 str(self.tmp / "fstab"),
                 "--apply",
+                "--no-guard",
             ]
         )
         assert isinstance(opts, sf_options.Options)
+        self.assertFalse(opts.guard)
         self.assertEqual(opts.quota, 40 * 10**9)
         self.assertEqual(opts.name, "vol")
         self.assertEqual(opts.fstab, self.tmp / "fstab")
@@ -99,6 +101,14 @@ class ParseOptionsTest(_CliCase):
         opts = cli.parse_options([*self._base("status"), "--warn-percent", "75"])
         assert isinstance(opts, sf_options.Options)
         self.assertEqual(opts.warn_percent, 75)
+
+    def test_guard_takes_apply_and_fstab(self) -> None:
+        opts = cli.parse_options(
+            [*self._base("guard"), "--fstab", str(self.tmp / "fstab"), "--apply"]
+        )
+        assert isinstance(opts, sf_options.Options)
+        self.assertEqual((opts.mode, opts.apply), ("guard", True))
+        self.assertEqual(opts.fstab, self.tmp / "fstab")
 
     def test_help_exits_zero(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -127,7 +137,7 @@ class UsageErrorTest(_CliCase):
         self._assert_usage([*self._base("setup"), "--quota", "40"], "--quota")
 
     def test_quota_is_refused_where_it_means_nothing(self) -> None:
-        for mode in ("status", "teardown"):
+        for mode in ("status", "teardown", "guard"):
             with self.subTest(mode=mode):
                 self._assert_usage([*self._base(mode), "--quota", "1g"], "--quota")
         self._assert_usage(
@@ -136,10 +146,25 @@ class UsageErrorTest(_CliCase):
         )
 
     def test_name_is_setup_only(self) -> None:
-        self._assert_usage([*self._base("status"), "--name", "v"], "--name")
+        for mode in ("status", "guard"):
+            with self.subTest(mode=mode):
+                self._assert_usage([*self._base(mode), "--name", "v"], "--name")
+
+    def test_no_guard_is_setup_only(self) -> None:
+        for mode in ("status", "teardown", "guard"):
+            with self.subTest(mode=mode):
+                self._assert_usage(
+                    [*self._base(mode), "--no-guard"],
+                    "--no-guard applies only to --mode setup",
+                )
+        self._assert_usage(
+            [*self._base("resize"), "--quota", "1g", "--no-guard"], "--no-guard"
+        )
 
     def test_finish_is_resize_only(self) -> None:
-        self._assert_usage([*self._base("teardown"), "--finish"], "--finish")
+        for mode in ("teardown", "guard"):
+            with self.subTest(mode=mode):
+                self._assert_usage([*self._base(mode), "--finish"], "--finish")
 
     def test_apply_is_refused_for_status(self) -> None:
         self._assert_usage([*self._base("status"), "--apply"], "--apply")
@@ -149,6 +174,7 @@ class UsageErrorTest(_CliCase):
             "setup": ["--quota", "1g"],
             "resize": ["--quota", "1g"],
             "teardown": [],
+            "guard": [],
         }
         for mode, extra in cases.items():
             with self.subTest(mode=mode):
@@ -182,7 +208,17 @@ class RefusalTest(_CliCase):
 
 class DispatchTest(_CliCase):
     def test_every_mode_has_an_entry(self) -> None:
-        self.assertEqual(sorted(cli.MODES), ["resize", "setup", "status", "teardown"])
+        self.assertEqual(
+            sorted(cli.MODES), ["guard", "resize", "setup", "status", "teardown"]
+        )
+        self.assertEqual(sorted(cli.MODES), sorted(sf_options.MODE_NAMES))
+
+    def test_guard_is_dispatched_to_its_mode(self) -> None:
+        fstab = self.tmp / "fstab"
+        fstab.write_bytes(b"# no lines\n")
+        code, _, err = self._main(*self._base("guard"), "--fstab", str(fstab))
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("not configured", err)
 
     def test_the_handler_gets_the_options_host_and_stdout(self) -> None:
         seen: list[object] = []
@@ -243,6 +279,10 @@ class EpilogTest(unittest.TestCase):
         self.assertIn("a run refused before any check or step", epilog)
         self.assertNotIn("a host command that could not run", epilog)
 
+    def test_apply_names_every_mode_it_applies_to(self) -> None:
+        text = " ".join(cli.build_parser().format_help().split())
+        self.assertIn("setup, resize, teardown, and guard: perform the steps", text)
+
 
 class HelpFormatterTest(unittest.TestCase):
     def _help_for(self, **kwargs: Any) -> str:
@@ -274,6 +314,25 @@ class HelpFormatterTest(unittest.TestCase):
         assert isinstance(opts, sf_options.Options)
         self.assertIs(opts.finish, False)
         self.assertIs(opts.apply, False)
+        # The guard is on unless --no-guard says otherwise.
+        self.assertIs(opts.guard, True)
+
+    def test_unsafe_volume_name_is_refused_as_a_usage_error(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.parse_options(
+                ["--mode", "setup", "--path", ".", "--quota", "1g", "--name=-nomount"]
+            )
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("--name", err.getvalue())
+
+    def test_relative_fstab_is_resolved_to_an_absolute_path(self) -> None:
+        opts = cli.parse_options(
+            ["--mode", "status", "--path", ".", "--fstab", "./-rf"]
+        )
+        assert isinstance(opts, cli.Options)
+        self.assertTrue(opts.fstab.is_absolute())
+        self.assertEqual(opts.fstab.name, "-rf")
 
 
 class LiveEntryTest(unittest.TestCase):
@@ -301,7 +360,7 @@ class LiveEntryTest(unittest.TestCase):
         done = self._run("--help")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("(default: 90)", done.stdout)
-        self.assertIn("(default: /etc/fstab)", done.stdout)
+        self.assertIn(f"(default: {cli.DEFAULT_FSTAB})", done.stdout)
         # The epilog wraps at the terminal width, which may split the phrase.
         self.assertIn("Exit codes", " ".join(done.stdout.split()))
         self.assertIn(_ENTRY.name, done.stdout)

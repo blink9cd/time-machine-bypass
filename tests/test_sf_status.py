@@ -1,4 +1,4 @@
-"""Tests for ``--mode status``: the eight read-only checks, their lines and exit codes.
+"""Tests for ``--mode status``: the nine read-only checks, their lines and exit codes.
 
 Every host reply is scripted on the fake host from obvious fakes, the fstab is a file in
 the test's own temporary folder, and a mount is the fake's device map, so no test reads
@@ -8,10 +8,12 @@ the real disk layout or runs a real command.
 import io
 import os
 import shlex
+import stat
 import tempfile
 import unittest
 from pathlib import Path
 from typing import List, Optional, Tuple
+from unittest import mock
 
 import apfs_tm_snapfree as cli
 import sf_commands
@@ -132,6 +134,7 @@ class HealthyTest(_StatusCase):
             [
                 "ok fstab line",
                 "ok mounted",
+                "ok mount point guard",
                 "ok right volume",
                 "ok Time Machine excluded",
                 "ok Spotlight off",
@@ -193,10 +196,10 @@ class NotConfiguredTest(_StatusCase):
 
 
 class NotMountedTest(_StatusCase):
-    def test_checks_3_to_7_are_skipped_and_nothing_runs(self) -> None:
+    def test_checks_4_to_8_are_skipped_and_nothing_runs(self) -> None:
         code, lines = self.run_status()
         self.assertEqual(code, EXIT_FAIL)
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(len(lines), 9)
         self.assertTrue(self.line_for(lines, "mounted").startswith("FAIL mounted: "))
         for check in VOLUME_CHECKS:
             with self.subTest(check=check):
@@ -215,6 +218,35 @@ class NotMountedTest(_StatusCase):
         mounted = self.line_for(lines, "mounted")
         self.assertTrue(mounted.startswith("FAIL mounted: could not"), mounted)
         self.assertIn("WARN right volume: skipped (not mounted)", lines)
+
+
+class MountPointGuardTest(_StatusCase):
+    def test_unmounted_and_unguarded_needs_a_look(self) -> None:
+        code, lines = self.run_status()
+        self.assertEqual(code, EXIT_FAIL)
+        guard = self.line_for(lines, "mount point guard")
+        self.assertTrue(guard.startswith("WARN mount point guard: "), guard)
+        self.assertIn("the empty mount point is not guarded", guard)
+        self.assertEqual(lines.index(guard), 2)
+        # It names the mode that guards the folder, with this run's fstab.
+        fix = sf_commands.guard_command(self.folder, self.fstab)
+        self.assertTrue(guard.endswith(f"guard it with {fix}"), guard)
+
+    def test_unmounted_and_guarded_is_ok(self) -> None:
+        self.fake.set_flags(self.folder, stat.UF_IMMUTABLE)
+        _, lines = self.run_status()
+        guard = self.line_for(lines, "mount point guard")
+        self.assertTrue(guard.startswith("ok mount point guard: "), guard)
+
+    def test_mounted_the_flag_is_not_read(self) -> None:
+        # The flag cannot be read through the mount: lstat sees the volume's root.
+        self.healthy()
+        with mock.patch.object(self.fake, "flags_of") as flags_of:
+            code, lines = self.run_status()
+        self.assertEqual(code, EXIT_OK, lines)
+        flags_of.assert_not_called()
+        guard = self.line_for(lines, "mount point guard")
+        self.assertTrue(guard.startswith("ok mount point guard: "), guard)
 
 
 class RightVolumeTest(_StatusCase):
@@ -284,7 +316,7 @@ class ExclusionAndSpotlightTest(_StatusCase):
         )
         code, lines = self.run_status()
         self.assertEqual(code, EXIT_FAIL)
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(len(lines), 9)
         line = self.line_for(lines, "Time Machine excluded")
         self.assertTrue(line.startswith("FAIL Time Machine excluded: tmutil"), line)
         self.assertIn("Full Disk Access", line)

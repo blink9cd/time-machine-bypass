@@ -81,6 +81,9 @@ class Host(Protocol):
     def device_of(self, path: Path) -> int:
         """The ``st_dev`` of *path*: which filesystem it lives on."""
 
+    def flags_of(self, path: Path) -> int:
+        """The file flags of *path* itself (``chflags``'s), its symlink not followed."""
+
     def read_text(self, path: Path) -> str:
         """The UTF-8 text of *path*; a missing file raises ``FileNotFoundError``."""
 
@@ -162,6 +165,14 @@ class RealHost:
         """``os.stat(path).st_dev``."""
         return os.stat(path).st_dev
 
+    def flags_of(self, path: Path) -> int:
+        """``os.lstat(path).st_flags``.
+
+        Only macOS and the BSDs have file flags; elsewhere there is no such field and
+        this reads 0. The tool refuses to run off macOS, so that is for the suites.
+        """
+        return int(getattr(os.lstat(path), "st_flags", 0))
+
     def read_text(self, path: Path) -> str:
         """Read *path* as UTF-8."""
         return path.read_text(encoding=_ENCODING)
@@ -179,13 +190,13 @@ class RealHost:
             stream.write(text)
         return Path(name)
 
-    def getuid(self) -> int:
+    def getuid(self) -> int:  # pragma: only-on posix
         """``os.getuid()``."""
         if sys.platform == "win32":  # pragma: only-on win32
             raise ToolError(_NO_POSIX_IDS)
         return os.getuid()
 
-    def getgid(self) -> int:
+    def getgid(self) -> int:  # pragma: only-on posix
         """``os.getgid()``."""
         if sys.platform == "win32":  # pragma: only-on win32
             raise ToolError(_NO_POSIX_IDS)

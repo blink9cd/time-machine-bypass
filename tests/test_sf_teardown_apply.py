@@ -9,7 +9,9 @@ completed.
 
 import contextlib
 import os
+import shlex
 import stat
+import sys
 from pathlib import Path
 from typing import Callable, ContextManager, List, NamedTuple, Optional
 from unittest import mock
@@ -33,12 +35,12 @@ _DELETE = ("sudo", "diskutil", "apfs", "deleteVolume", VOLUME_UUID)
 _NOTHING_TO_UNDO = "(no completed step needs undoing)"
 #: The volume's deletion, and the check after it that the plain folder is backed up:
 #: final steps, each of which prints only its own retry.
-_DELETE_STEP = 7
-_FINAL_RETRY = {_DELETE_STEP: " ".join(_DELETE), 8: "(nothing to retry)"}
+_DELETE_STEP = 8
+_FINAL_RETRY = {_DELETE_STEP: " ".join(_DELETE), 9: "(nothing to retry)"}
 #: Steps up to this one fail with the data still in the folder, on its volume.
 _DATA_STILL_MOUNTED = 1
 #: From this step on, a failure finds the data back in the folder, on the parent.
-_DATA_BACK_IN_PLACE = 6
+_DATA_BACK_IN_PLACE = 7
 
 
 def recovery_lines(text: str) -> List[str]:
@@ -71,15 +73,17 @@ class AppliedRunTest(TeardownFixture):
             self.fake.calls,
             [
                 *self.info_calls(),
-                ("ditto", f"{folder}/a.txt", f"{self.restore}/a.txt"),
-                ("ditto", f"{folder}/sub", f"{self.restore}/sub"),
+                ("ditto", str(self.folder / "a.txt"), str(self.restore / "a.txt")),
+                ("ditto", str(self.folder / "sub"), str(self.restore / "sub")),
                 ("sudo", "tmutil", "removeexclusion", "-v", folder),
                 sf_macos.EXCLUDED_UUIDS_ARGV,
                 ("sudo", "diskutil", "unmount", folder),
-                ("sudo", "cp", fstab, str(sf_fstab.backup_path(self.fstab))),
-                ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel")
+                ("sudo", "chflags", "-h", "nouchg", folder),
+                ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", "--")
+                + (fstab, str(sf_fstab.backup_path(self.fstab))),
+                ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", "--")
                 + (str(self.fake.temps[0]), staged),
-                ("sudo", "mv", "-f", staged, fstab),
+                ("sudo", "mv", "-f", "--", staged, fstab),
                 _DELETE,
                 sf_macos.APFS_LIST_ARGV,
                 tuple(sf_macos.isexcluded_argv(self.folder)),
@@ -99,7 +103,8 @@ class AppliedRunTest(TeardownFixture):
         self.assertFalse(self.restore.exists())
         self.assertFalse(self.hidden.exists())
         text = self.out.getvalue()
-        self.assertIn("Done: all 8 steps completed.", text)
+        self.assertIn("Done: all 9 steps completed.", text)
+        self.assertEqual(self.fake.flags_of(self.folder), 0)
         self.assertTrue(
             text.endswith(sf_teardown.DONE_NOTE.format(path=self.folder) + "\n")
         )
@@ -131,18 +136,19 @@ class AppliedRunTest(TeardownFixture):
         self.assertEqual(self.teardown_run(apply=True), EXIT_FAIL)
         text = self.out.getvalue()
         self.assertIn(
-            f"FAILED at step 8: {self.folder} is a plain folder again and its data is "
+            f"FAILED at step 9: {self.folder} is a plain folder again and its data is "
             "safe there, but Time Machine still excludes it.",
             text,
         )
-        self.assertIn(f"tmutil isexcluded -X {self.folder}", text)
-        self.assertIn(f"sudo tmutil removeexclusion -p {self.folder}", text)
+        qf = shlex.quote(str(self.folder))
+        self.assertIn(f"tmutil isexcluded -X {qf}", text)
+        self.assertIn(f"sudo tmutil removeexclusion -p {qf}", text)
         self.assertEqual(recovery_lines(text), ["(nothing to retry)"])
         self._assert_data_back_as_a_plain_folder()
 
     def test_a_failed_delete_after_the_hidden_branch_only_says_retry(self) -> None:
-        # The data is restored by then: undoing steps 1 to 6 would take it away
-        # again. The hidden folder was named when step 4 moved it.
+        # The data is restored by then: undoing steps 1 to 7 would take it away
+        # again. The hidden folder was named when step 5 moved it.
         self.script_apply(late=["late.txt"])
         self.fake.respond(list(_DELETE), once=True, returncode=1)
         self.assertEqual(self.teardown_run(apply=True), EXIT_FAIL)
@@ -184,6 +190,20 @@ class AppliedRunTest(TeardownFixture):
         )
         self.assertTrue(sf_fstab.is_mount_point(self.folder, self.fake.device_of))
 
+    def test_an_unguarded_folder_is_unguarded_with_no_undo(self) -> None:
+        # A volume set up before the guard, or with --no-guard: nouchg is harmless on
+        # its folder, and no recovery may add a guard the folder never had.
+        self.script_apply()
+        self.fake.set_flags(self.folder, 0)
+        self.fake.respond(["sudo", "install"], prefix=True, once=True, returncode=1)
+        self.assertEqual(self.teardown_run(apply=True), EXIT_FAIL)
+        text = self.out.getvalue()
+        self.assertIn("FAILED at step 7:", text)
+        self.assertIn(
+            ("sudo", "chflags", "-h", "nouchg", str(self.folder)), self.fake.calls
+        )
+        self.assertNotIn("chflags", "\n".join(recovery_lines(text)))
+
     def test_the_warning_to_quit_writers_comes_before_the_steps(self) -> None:
         self.teardown_run()
         text = self.out.getvalue()
@@ -204,8 +224,12 @@ class VolumePrivateEntriesTest(TeardownFixture):
     def test_the_dry_run_validates_and_lists_only_the_data(self) -> None:
         self.assertEqual(self.teardown_run(), EXIT_OK)
         text = self.out.getvalue()
-        self.assertIn(f"ditto {self.folder}/a.txt {self.restore}/a.txt", text)
-        self.assertNotIn(f"{self.folder}/.fseventsd", text)
+        self.assertIn(
+            f"ditto {shlex.quote(str(self.folder / 'a.txt'))} "
+            f"{shlex.quote(str(self.restore / 'a.txt'))}",
+            text,
+        )
+        self.assertNotIn(str(self.folder / ".fseventsd"), text)
 
     def test_the_warning_names_the_ones_present_and_says_they_go(self) -> None:
         self.teardown_run()
@@ -225,12 +249,13 @@ class VolumePrivateEntriesTest(TeardownFixture):
         self.assertFalse(os.path.lexists(self.folder / ".fseventsd"))
         self.assertEqual(tree_stats(self.folder), self.original)
         self.assertTrue((self.folder / "link").is_symlink())
-        self.assertEqual(stat.S_IMODE(os.stat(self.folder).st_mode), 0o750)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(self.folder).st_mode), 0o750)
         copies = [call for call in self.fake.calls if call[0] == "ditto"]
         self.assertEqual(
             copies,
             [
-                ("ditto", f"{self.folder}/{name}", f"{self.restore}/{name}")
+                ("ditto", str(self.folder / name), str(self.restore / name))
                 for name in ("a.txt", "sub")
             ],
         )
@@ -268,13 +293,17 @@ class InjectedFailureTest(TeardownFixture):
     def _recovery_lines(self) -> List[str]:
         """Every step's recovery line, step 1's first, for the empty-folder path."""
         folder, restore = self.folder, self.restore
+        qf, qr = shlex.quote(str(folder)), shlex.quote(str(restore))
+        qbak = shlex.quote(str(sf_fstab.backup_path(self.fstab)))
+        qtab = shlex.quote(str(self.fstab))
         return [
             f"# the restore copy at {restore} can be removed once {folder} is checked",
             step_2_undo_line(folder),
-            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {folder} {VOLUME_UUID}",
-            f"mkdir {folder}",
-            f"mv {folder} {restore}",
-            f"sudo cp {sf_fstab.backup_path(self.fstab)} {self.fstab}",
+            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {qf} {VOLUME_UUID}",
+            f"sudo chflags -h uchg {qf}",
+            f"mkdir {qf}",
+            f"mv {qf} {qr}",
+            f"sudo cp -- {qbak} {qtab}",
         ]
 
     def _respond_once(
@@ -299,6 +328,7 @@ class InjectedFailureTest(TeardownFixture):
     def _injections(self) -> List[_Injection]:
         folder = str(self.folder)
         unmount = ["sudo", "diskutil", "unmount", folder]
+        nouchg = ["sudo", "chflags", "-h", "nouchg", folder]
 
         def still_excluded() -> ContextManager[object]:
             tm_prefs.respond_excluded_uuids(
@@ -348,39 +378,45 @@ class InjectedFailureTest(TeardownFixture):
                 "unmount busy, with its hint",
                 lambda: self._respond_once(unmount, fail=True),
                 3,
-                hint=f"lsof +D {folder}",
+                hint=f"lsof +D {shlex.quote(folder)}",
             ),
             _Injection(
                 "unmount does not take", lambda: self._respond_once(unmount), 3, True
             ),
-            _Injection("hidden path taken", hidden_taken, 4),
+            _Injection(
+                "nouchg fails", lambda: self._respond_once(nouchg, fail=True), 4
+            ),
+            _Injection(
+                "nouchg does not take", lambda: self._respond_once(nouchg), 4, True
+            ),
+            _Injection("hidden path taken", hidden_taken, 5),
             _Injection(
                 "rename refused",
                 lambda: mock.patch("os.rename", side_effect=PermissionError("denied")),
-                5,
+                6,
             ),
             _Injection(
                 "fstab install fails",
                 lambda: self._respond_once(["sudo", "install"], prefix=True, fail=True),
-                6,
+                7,
             ),
             _Injection(
                 "fstab rename does not take",
                 lambda: self._respond_once(["sudo", "mv", "-f"], prefix=True),
-                6,
+                7,
                 ran=True,
             ),
             _Injection(
                 "deleteVolume fails",
                 lambda: self._respond_once(list(_DELETE), fail=True),
-                7,
+                8,
             ),
-            _Injection("volume still listed", still_listed, 7),
+            _Injection("volume still listed", still_listed, 8),
             _Injection(
                 "the plain folder is still excluded",
                 plain_folder_excluded,
-                8,
-                hint=f"sudo tmutil removeexclusion -p {folder}",
+                9,
+                hint=f"sudo tmutil removeexclusion -p {shlex.quote(folder)}",
             ),
         ]
 

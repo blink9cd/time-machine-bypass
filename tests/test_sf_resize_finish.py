@@ -13,7 +13,7 @@ import unittest
 import sf_macos
 import sf_resize_finish
 from sf_errors import EXIT_FAIL, EXIT_OK, ToolError
-from sf_fstab import entry_for, marker_for
+from sf_fstab import describe_rewrite, entry_for, marker_for
 from sf_host import format_argv
 from tests import fake_host
 from tests.fake_host import FAKE_CONTAINER
@@ -42,13 +42,7 @@ class FinishCase(ResizeCase):
         )
 
     def _rewrite_lines(self) -> str:
-        fstab = self.fstab
-        return (
-            f"sudo cp {fstab} {fstab}.apfs_tm_snapfree.bak; "
-            f"sudo install -m 0644 -o root -g wheel <temp> "
-            f"{fstab}.apfs_tm_snapfree.new; "
-            f"sudo mv -f {fstab}.apfs_tm_snapfree.new {fstab}"
-        )
+        return "; ".join(describe_rewrite(self.fstab, backup=True))
 
 
 class FinishValidateTest(FinishCase):
@@ -197,10 +191,11 @@ class FinishRunTest(FinishCase):
                 ("diskutil", "info", "-plist", OLD),
                 ("sudo", "diskutil", "apfs", "deleteVolume", OLD),
                 listing,
-                ("sudo", "cp", fstab, f"{fstab}.apfs_tm_snapfree.bak"),
-                ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel")
+                ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", "--")
+                + (fstab, f"{fstab}.apfs_tm_snapfree.bak"),
+                ("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", "--")
                 + (str(self.fake.temps[0]), staged),
-                ("sudo", "mv", "-f", staged, fstab),
+                ("sudo", "mv", "-f", "--", staged, fstab),
                 sf_macos.EXCLUDED_UUIDS_ARGV,
             ],
         )

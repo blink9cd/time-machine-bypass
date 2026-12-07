@@ -4,7 +4,7 @@ The suites answer ``sudo /usr/bin/plutil -extract ExcludedVolumeUUIDs xml1 -o - 
 through a ``FakeHost``, so no test reads the machine's own preferences. The two failure
 texts are plutil's own wording, captured from the real tool on a scratch plist, so the
 matchers in ``sf_macos`` are tested against what plutil prints rather than against
-themselves. Kept beside ``fake_host`` rather than in it, which is at its length bar.
+themselves.
 
 ``ExcludedList`` models how ``tmutil addexclusion -v`` changes that list, as it was seen
 to live on macOS 27: on a volume mounted visible it adds the volume's UUID, and on one

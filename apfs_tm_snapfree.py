@@ -4,8 +4,9 @@
 Time Machine's hourly local snapshots freeze a whole volume, so a folder excluded from
 backup still has every file it deleted pinned on disk until the snapshots expire. A
 folder on its own volume, excluded whole, gets no local snapshots at all. This tool
-sets that up (``setup``), checks it (``status``), changes its size (``resize``) and
-undoes it (``teardown``). Every mode is a dry run that prints its numbered steps;
+sets that up (``setup``), checks it (``status``), changes its size (``resize``),
+undoes it (``teardown``), and guards the empty mount point of a volume set up without
+that guard (``guard``). Every mode is a dry run that prints its numbered steps;
 ``--apply`` performs them.
 
 This file is argument parsing and dispatch only: each mode's work lives in its own
@@ -36,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 # fails at the import instead.
 sys.path.append(str(Path(__file__).resolve().parent / "stdio_utf8"))
 
+import sf_guard_mode  # noqa: E402 - import follows the sys.path bootstrap above
 import sf_host  # noqa: E402 - import follows the sys.path bootstrap above
 import sf_resize  # noqa: E402 - import follows the sys.path bootstrap above
 import sf_setup  # noqa: E402 - import follows the sys.path bootstrap above
@@ -50,6 +52,7 @@ from sf_options import (  # noqa: E402 - follows the bootstrap above
     DEFAULT_WARN_PERCENT,
     MODE_NAMES,
     Options,
+    validate_volume_name,
 )
 
 #: How diagnostics name this tool on stderr: the file's own name, so a rename carries it.
@@ -61,6 +64,7 @@ _PERCENT_RANGE = range(1, 101)
 #: The modes each mode-specific option belongs to.
 _QUOTA_MODES = ("setup", "resize")
 _NAME_MODE = "setup"
+_NO_GUARD_MODE = "setup"
 _FINISH_MODE = "resize"
 _READ_ONLY_MODE = "status"
 #: The namespace attribute --warn-percent is stored under, and the suffix of the flag
@@ -78,6 +82,7 @@ MODES: dict[str, ModeHandler] = {
     "status": sf_status.run_status,
     "resize": sf_resize.run_resize,
     "teardown": sf_teardown.run_teardown,
+    "guard": sf_guard_mode.run_guard,
 }
 
 _EPILOG = (
@@ -188,7 +193,7 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
     # False unless --warn-percent is on the command line, so a value given to another
     # mode can be refused even though the option always has its default.
     parser.set_defaults(**{_given(_WARN_PERCENT_DEST): False})
-    # The two flags default to None, not False, so --help stamps no default on them,
+    # The flags default to None, not False, so --help stamps no default on them,
     # as it stamps none on --quota or --name; _options_from turns them into bools.
     parser.add_argument(
         "--finish",
@@ -197,10 +202,19 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
         help="resize: delete the volume a previous resize retired.",
     )
     parser.add_argument(
+        "--no-guard",
+        action="store_true",
+        default=None,
+        help="setup: leave the empty folder the volume mounts over writable, rather "
+        "than make it immutable (chflags uchg) so writes there fail while the volume "
+        "is not mounted.",
+    )
+    parser.add_argument(
         "--apply",
         action="store_true",
         default=None,
-        help="setup, resize and teardown: perform the steps instead of printing them.",
+        help="setup, resize, teardown, and guard: perform the steps instead of "
+        "printing them.",
     )
 
 
@@ -232,11 +246,24 @@ def _mode_conflict(args: argparse.Namespace) -> Optional[str]:
         return "--finish takes no --quota: it deletes the retired volume"
     if args.name is not None and args.mode != _NAME_MODE:
         return f"--name applies only to --mode {_NAME_MODE}"
+    if args.name is not None:
+        name_error = validate_volume_name(args.name)
+        if name_error is not None:
+            return f"--name: {name_error}"
+    if args.no_guard and args.mode != _NO_GUARD_MODE:
+        return f"--no-guard applies only to --mode {_NO_GUARD_MODE}"
     if getattr(args, _given(_WARN_PERCENT_DEST)) and args.mode != _READ_ONLY_MODE:
         return f"--warn-percent applies only to --mode {_READ_ONLY_MODE}"
     if args.apply and args.mode == _READ_ONLY_MODE:
         return f"--apply does not apply to --mode {_READ_ONLY_MODE}: it never changes anything"
     return None
+
+
+def _resolve_fstab(fstab: Path) -> Path:
+    """Normalize a relative ``--fstab`` against cwd, leaving the default untouched."""
+    if fstab == DEFAULT_FSTAB or fstab.is_absolute():
+        return fstab
+    return Path(os.path.abspath(fstab))
 
 
 def _options_from(args: argparse.Namespace) -> Options:
@@ -246,10 +273,11 @@ def _options_from(args: argparse.Namespace) -> Options:
         path=Path(os.path.realpath(args.path)),
         quota=args.quota,
         name=args.name,
-        fstab=args.fstab,
+        fstab=_resolve_fstab(args.fstab),
         warn_percent=args.warn_percent,
         finish=bool(args.finish),
         apply=bool(args.apply),
+        guard=not args.no_guard,
     )
 
 

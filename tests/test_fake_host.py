@@ -6,6 +6,7 @@ those suites pass against behavior the real host never has.
 
 import os
 import plistlib
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -225,6 +226,23 @@ class EmulatedFileCommandTest(_FakeCase):
     def test_a_path_outside_the_temp_dir_fails_the_test(self) -> None:
         with self.assertRaises(AssertionError):
             self.fake.run(["sudo", "cp", str(self.src), "/etc/fstab"], 1.0)
+
+
+class FileFlagsTest(_FakeCase):
+    def test_flags_are_zero_unless_a_test_sets_them(self) -> None:
+        folder = self.tmp / "mp"
+        self.assertEqual(self.fake.flags_of(folder), 0)
+        self.fake.set_flags(folder, stat.UF_IMMUTABLE)
+        self.assertEqual(self.fake.flags_of(folder), stat.UF_IMMUTABLE)
+
+    def test_emulated_chflags_sets_and_clears_only_the_immutable_flag(self) -> None:
+        folder = self.tmp / "mp"
+        self.fake.set_flags(folder, stat.UF_HIDDEN)
+        self.fake.emulate_chflags()
+        self.fake.run(["sudo", "chflags", "-h", "uchg", str(folder)], 1.0)
+        self.assertEqual(self.fake.flags_of(folder), stat.UF_HIDDEN | stat.UF_IMMUTABLE)
+        self.fake.run(["sudo", "chflags", "-h", "nouchg", str(folder)], 1.0)
+        self.assertEqual(self.fake.flags_of(folder), stat.UF_HIDDEN)
 
 
 class PlistBuilderTest(unittest.TestCase):

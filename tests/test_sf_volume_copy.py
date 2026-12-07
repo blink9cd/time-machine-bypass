@@ -2,11 +2,14 @@
 
 import io
 import os
+import shlex
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Tuple
+from unittest import mock
 
 import sf_plan
 import sf_volume_copy
@@ -55,13 +58,14 @@ class DescribeTest(CopyCase):
         self.assertIn(f"copy each entry at the top of {self.root} into", lines[0])
         for name in VOLUME_PRIVATE:
             self.assertIn(name, lines[0])
+        q = shlex.quote
         self.assertEqual(
             [line.strip() for line in lines[1:]],
             [
-                f"mkdir -m 0750 {self.dest}",
-                f"ditto {self.root}/a.txt {self.dest}/a.txt",
-                f"ln -s -- sub {self.dest}/link",
-                f"ditto {self.root}/sub {self.dest}/sub",
+                f"mkdir -m 0750 {q(str(self.dest))}",
+                f"ditto {q(str(self.root / 'a.txt'))} {q(str(self.dest / 'a.txt'))}",
+                f"ln -s -- sub {q(str(self.dest / 'link'))}",
+                f"ditto {q(str(self.root / 'sub'))} {q(str(self.dest / 'sub'))}",
             ],
         )
 
@@ -71,7 +75,9 @@ class DescribeTest(CopyCase):
         (self.root / "link").unlink()
         (self.root / "link").symlink_to("-n my file")
         text = sf_volume_copy.describe_copy(self.root, self.dest, None)
-        self.assertIn(f"ln -s -- '-n my file' {self.dest}/link", text)
+        self.assertIn(
+            f"ln -s -- '-n my file' {shlex.quote(str(self.dest / 'link'))}", text
+        )
 
     def test_an_empty_volume_says_there_is_nothing_to_copy(self) -> None:
         empty = self.tmp / "empty"
@@ -94,12 +100,13 @@ class CopyStepTest(CopyCase):
         self.assertEqual(volume_stats(self.dest), volume_stats(self.root))
         self.assertFalse(os.path.lexists(self.dest / ".fseventsd"))
         self.assertEqual(os.readlink(self.dest / "link"), "sub")
-        self.assertEqual(os.stat(self.dest).st_mode & 0o7777, 0o750)
+        if sys.platform != "win32":
+            self.assertEqual(os.stat(self.dest).st_mode & 0o7777, 0o750)
         self.assertEqual(
             self.fake.calls,
             [
-                ("ditto", f"{self.root}/a.txt", f"{self.dest}/a.txt"),
-                ("ditto", f"{self.root}/sub", f"{self.dest}/sub"),
+                ("ditto", str(self.root / "a.txt"), str(self.dest / "a.txt")),
+                ("ditto", str(self.root / "sub"), str(self.dest / "sub")),
             ],
         )
         self.assertEqual(self.fake.timeouts, [COPY_TIMEOUT, COPY_TIMEOUT])
@@ -135,6 +142,19 @@ class CopyStepTest(CopyCase):
         step = sf_volume_copy.copy_step(
             self.fake, self.root, self.dest, confirm=_never, create_mode=0o2775
         )
+        if sys.platform == "win32":
+            modes: list[int] = []
+            real_chmod = os.chmod
+
+            def spy_chmod(path: object, mode: int, **kwargs: object) -> None:
+                if os.path.realpath(str(path)) == os.path.realpath(self.dest):
+                    modes.append(mode)
+                real_chmod(path, mode, **kwargs)  # type: ignore[arg-type]
+
+            with mock.patch.object(os, "chmod", side_effect=spy_chmod):
+                step.action()
+            self.assertEqual(modes, [0o2775])
+            return
         step.action()
         self.assertEqual(os.stat(self.dest).st_mode & 0o7777, 0o2775)
 

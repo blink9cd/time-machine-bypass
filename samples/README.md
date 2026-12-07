@@ -10,11 +10,12 @@ folder holding `apfs_tm_snapfree.py`) and works with the stock `python3`.
 | `fstab_unmounted.template` | a stand-in fstab with one line for a throwaway folder, `<tmp>` standing for the temporary folder it is made in |
 | `expected_unconfigured.txt` | what the first `status` run prints, the temporary folder written `<tmp>` |
 | `expected_unmounted.txt` | what the second `status` run prints, likewise |
+| `expected_guard_unmounted.txt` | what the `guard` dry run prints, likewise |
 
 ## Make a throwaway folder
 
 ```bash
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/apfs_tm_snapfree.XXXXXX")"
 real="$(cd "$tmp" && pwd -P)"
 mkdir "$real/throwaway"
 ```
@@ -47,10 +48,24 @@ sed "s|$real|<tmp>|g" "$real/unmounted.txt" | diff - samples/expected_unmounted.
 ```
 
 Expected: `exit 1`, then `matches`. The fstab line is found, the `mounted` check fails (the
-folder's device is its parent's), and the five checks that would read the mounted volume
-print `skipped (not mounted)` instead: run against an unmounted folder they would describe
-the parent volume. This is what status reports after a reboot in which the volume failed to
-mount.
+folder's device is its parent's), the `mount point guard` check is WARN because nothing made
+the throwaway folder immutable (it names the `--mode guard` command that would), and the
+five checks that would read the mounted volume print `skipped (not mounted)` instead: run
+against an unmounted folder they would describe the parent volume. This is what status
+reports after a reboot in which the volume failed to mount.
+
+To see the guard read as set, give the folder the flag setup gives it (a flag on your own
+folder needs no `sudo`), run status again, and clear the flag, which `rm` below would
+otherwise be refused by:
+
+```bash
+: "${real:?run the commands under Make a throwaway folder first}"
+chflags uchg "$real/throwaway"
+python3 apfs_tm_snapfree.py --mode status --path "$real/throwaway" --fstab "$real/fstab" | grep "mount point guard"
+chflags nouchg "$real/throwaway"
+```
+
+Expected: `ok mount point guard: the empty mount point is immutable, so a write there fails`.
 
 Both runs read the stand-in fstab and `stat` the folder and its parent, and nothing else:
 neither runs `diskutil`, `tmutil`, `mdutil` or `sudo`. To see that for yourself, put a
@@ -67,7 +82,22 @@ PATH="$real/bin:$PATH" python3 apfs_tm_snapfree.py --mode status --path "$real/t
 ls "$real/calls.log"
 ```
 
-Expected: the same eight lines, then `ls` saying `calls.log` does not exist.
+Expected: the same nine lines, then `ls` saying `calls.log` does not exist.
+
+## Guarding the folder, as a dry run
+
+```bash
+: "${real:?run the commands under Make a throwaway folder first}"
+python3 apfs_tm_snapfree.py --mode guard --path "$real/throwaway" --fstab "$real/fstab" > "$real/guard.txt"
+echo "exit $?"
+sed "s|$real|<tmp>|g" "$real/guard.txt" | diff - samples/expected_guard_unmounted.txt && echo "matches"
+```
+
+Expected: `exit 0`, then `matches`. Nothing is mounted at the folder, so the plan is the one
+`chflags uchg` step that guards it where it is, printed and not run: without `--apply` the
+run reads the stand-in fstab and the folder's device, flags, and entries, and runs
+no command. An empty folder already immutable prints that nothing is needed instead, and
+exits `0`.
 
 ## The help text
 

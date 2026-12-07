@@ -44,7 +44,10 @@ _MARKER_RE = re.compile(re.escape(MARKER_PREFIX) + r"(\S+) for (\S+)\s*")
 #: fstab writes a character inside a field as a backslash and three octal digits.
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
 #: The characters that would split or corrupt a field, so encode_field escapes them.
-_MUST_ESCAPE = frozenset(" \t\n\\")
+_CONTROL_MAX = 0x20
+_DEL = 0x7F
+#: ASCII space/tab field separator matching BSD fstab(5).
+_FIELD_SEP = re.compile(r"[ \t]+")
 #: The spec form naming a volume by UUID; diskutil wants the bare UUID.
 _UUID_PREFIX = "uuid="
 _SPEC_PREFIX = "UUID="
@@ -80,11 +83,36 @@ def decode_field(field: str) -> str:
     return _OCTAL_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), field)
 
 
+def _needs_escape(char: str) -> bool:
+    """Whether *char* must be octal-escaped inside an fstab field."""
+    code = ord(char)
+    return char in (" ", "\\") or code < _CONTROL_MAX or code == _DEL
+
+
 def encode_field(text: str) -> str:
-    r"""*text* as one fstab field: space, tab, newline and backslash as ``\ooo``."""
+    r"""*text* as one fstab field: space, backslash and ASCII controls as ``\ooo``."""
     return "".join(
-        f"\\{ord(char):03o}" if char in _MUST_ESCAPE else char for char in text
+        f"\\{ord(char):03o}" if _needs_escape(char) else char for char in text
     )
+
+
+def _split_lines(text: str) -> list[str]:
+    """Split fstab *text* strictly on LF, never on CR or Unicode line separators."""
+    if not text:
+        return []
+    body = text[:-1] if text.endswith("\n") else text
+    return body.split("\n")
+
+
+def _split_lines_keepends(text: str) -> list[str]:
+    """Split fstab *text* strictly on LF while keeping each trailing LF."""
+    if not text:
+        return []
+    parts = text.split("\n")
+    lines = [f"{part}\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
 
 
 def volume_id(spec: str) -> str:
@@ -96,20 +124,25 @@ def volume_id(spec: str) -> str:
 
 def _line_entry(line: str) -> Optional[FstabEntry]:
     """The entry *line* declares, or None for a comment, a blank or a short line."""
-    fields = line.split()
-    if len(fields) < _MIN_FIELDS or fields[0].startswith("#"):
+    stripped = line.strip(" \t\n")
+    if not stripped or stripped.startswith("#"):
+        return None
+    fields = _FIELD_SEP.split(stripped)
+    if len(fields) < _MIN_FIELDS:
         return None
     return FstabEntry(decode_field(fields[0]), decode_field(fields[1]))
 
 
 def parse_entries(text: str) -> list[FstabEntry]:
     """Every mount line in fstab *text*, in order."""
-    entries = (_line_entry(line) for line in text.splitlines())
+    entries = (_line_entry(line) for line in _split_lines(text))
     return [entry for entry in entries if entry is not None]
 
 
 def same_path(first: str, second: str | Path) -> bool:
     """Whether two paths name one place once symlinks and trailing slashes resolve."""
+    if "\x00" in first or "\x00" in str(second):
+        return False
     return os.path.realpath(first) == os.path.realpath(second)
 
 
@@ -123,13 +156,13 @@ def entry_for(text: str, path: Path) -> Optional[FstabEntry]:
 
 def render_line(uuid: str, path: Path) -> str:
     """The line this tool writes: ``UUID=<uuid> <escaped path> apfs rw,nobrowse``."""
-    return f"{_SPEC_PREFIX}{uuid} {encode_field(str(path))} {FS_TYPE} {MOUNT_OPTIONS}"
+    return f"{_SPEC_PREFIX}{uuid} {encode_field(path.as_posix())} {FS_TYPE} {MOUNT_OPTIONS}"
 
 
 def add_line(text: str, line: str) -> str:
     """*text* with *line* appended, each ending in a newline."""
-    if "\n" in line:
-        raise ValueError("an fstab line cannot contain a newline")
+    if "\n" in line or "\r" in line:
+        raise ValueError("an fstab line cannot contain a newline or carriage return")
     if text and not text.endswith("\n"):
         text += "\n"
     return f"{text}{line}\n"
@@ -146,14 +179,14 @@ def _entry_index(lines: list[str], path: Path) -> int:
 
 def remove_entry(text: str, path: Path) -> str:
     """*text* without the first line mounting at *path*; every other line kept as is."""
-    lines = text.splitlines(keepends=True)
+    lines = _split_lines_keepends(text)
     del lines[_entry_index(lines, path)]
     return "".join(lines)
 
 
 def swap_uuid(text: str, path: Path, new_uuid: str) -> str:
     """*text* with the first line for *path* naming *new_uuid*; its spacing kept."""
-    lines = text.splitlines(keepends=True)
+    lines = _split_lines_keepends(text)
     index = _entry_index(lines, path)
     # A function, not a replacement template, so nothing in the UUID is read as one.
     lines[index] = _FIRST_FIELD.sub(
@@ -164,7 +197,7 @@ def swap_uuid(text: str, path: Path, new_uuid: str) -> str:
 
 def render_marker(uuid: str, path: Path) -> str:
     """The comment resize leaves naming the volume it retired for *path*."""
-    return f"{MARKER_PREFIX}{uuid} for {encode_field(str(path))}"
+    return f"{MARKER_PREFIX}{uuid} for {encode_field(path.as_posix())}"
 
 
 def _line_marker(line: str) -> Optional[RetiredMarker]:
@@ -177,7 +210,7 @@ def _line_marker(line: str) -> Optional[RetiredMarker]:
 
 def parse_markers(text: str) -> list[RetiredMarker]:
     """Every retired-volume marker in *text*, in order."""
-    markers = (_line_marker(line) for line in text.splitlines())
+    markers = (_line_marker(line) for line in _split_lines(text))
     return [marker for marker in markers if marker is not None]
 
 
@@ -191,7 +224,7 @@ def marker_for(text: str, path: Path) -> Optional[RetiredMarker]:
 
 def remove_marker(text: str, path: Path) -> str:
     """*text* without the first marker for *path*; a ``ToolError`` if there is none."""
-    lines = text.splitlines(keepends=True)
+    lines = _split_lines_keepends(text)
     for index, line in enumerate(lines):
         marker = _line_marker(line)
         if marker is not None and same_path(marker.path, path):
@@ -217,7 +250,7 @@ def backup_path(fstab: Path) -> Path:
 
 def restore_command(fstab: Path) -> str:
     """The command putting back the fstab a rewrite backed up."""
-    return format_argv(["sudo", "cp", str(backup_path(fstab)), str(fstab)])
+    return format_argv(["sudo", "cp", "--", str(backup_path(fstab)), str(fstab)])
 
 
 def read_fstab(host: Host, fstab: Path) -> str:
@@ -247,11 +280,38 @@ def rewrite_argvs(fstab: Path, temp: str, *, backup: bool) -> list[list[str]]:
     """The commands that put *temp*'s text in place as *fstab*, backup first if asked."""
     staged = str(staged_path(fstab))
     commands = [
-        ["sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", temp, staged],
-        ["sudo", "mv", "-f", staged, str(fstab)],
+        [
+            "sudo",
+            "install",
+            "-m",
+            "0644",
+            "-o",
+            "root",
+            "-g",
+            "wheel",
+            "--",
+            temp,
+            staged,
+        ],
+        ["sudo", "mv", "-f", "--", staged, str(fstab)],
     ]
     if backup:
-        commands.insert(0, ["sudo", "cp", str(fstab), str(backup_path(fstab))])
+        commands.insert(
+            0,
+            [
+                "sudo",
+                "install",
+                "-m",
+                "0644",
+                "-o",
+                "root",
+                "-g",
+                "wheel",
+                "--",
+                str(fstab),
+                str(backup_path(fstab)),
+            ],
+        )
     return commands
 
 
@@ -281,12 +341,20 @@ def _exists(host: Host, path: Path) -> bool:
     return True
 
 
+def _refuse_symlink(path: Path) -> None:
+    """Refuse to write through a pre-existing symlink at *path*."""
+    if os.path.islink(path):
+        raise ToolError(f"{path} is a symlink: remove it before rewriting the fstab")
+
+
 def replace_fstab(host: Host, path: Path, text: str) -> None:
     """Make *text* the fstab at *path*: back up, stage beside it, rename into place.
 
     The temporary file is removed whether or not the commands succeed. A failure raises
     ``ToolError`` and leaves the fstab as it was, or as the backup shows it was.
     """
+    _refuse_symlink(backup_path(path))
+    _refuse_symlink(staged_path(path))
     backup = _exists(host, path)
     temp = host.write_temp(text)
     try:

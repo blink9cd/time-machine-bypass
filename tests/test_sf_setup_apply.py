@@ -73,9 +73,10 @@ class ApplyFixture(SetupFixture):
                 FAKE_UUID_2,
             ),  # fmt: skip
             "unmount": ("sudo", "diskutil", "unmount", folder),
+            "guard": ("sudo", "chflags", "-h", "uchg", folder),
             "own": ("sudo", "diskutil", "enableOwnership", folder),
             "chown": ("sudo", "chown", f"{self.uid}:{self.gid}", folder),
-            "chmod": ("sudo", "chmod", "0750", folder),
+            "chmod": ("sudo", "chmod", f"{FOLDER_MODE:04o}", folder),
             "mdutil": ("sudo", "mdutil", "-i", "off", folder),
             "mdstatus": tuple(mdutil_status_argv(self.folder)),
             "exclude": ("sudo", "tmutil", "addexclusion", "-v", folder),
@@ -91,13 +92,14 @@ class ApplyFixture(SetupFixture):
         return [tuple(argv) for argv in argvs]
 
     def happy_calls(
-        self, *, ownership: bool = False, backup: bool = True
+        self, *, ownership: bool = False, backup: bool = True, guard: bool = True
     ) -> List[Argv]:
         """Every call a successful setup makes, in order."""
         a, info = self.argv, self.fake.volume_reads(self.folder)
         owning = [*info, a("own"), *info] if not ownership else info
+        guarding = [a("guard")] if guard else []
         return [
-            *info, a("list"), a("add"), a("list"), a("mount"), *info,
+            *info, a("list"), a("add"), a("list"), *guarding, a("mount"), *info,
             *owning, a("chown"), a("chmod"), a("exclude"), a("excluded"),
             a("unmount"), a("remount"), *info, a("mdutil"), a("mdstatus"),
             *self.rewrite(backup=backup), a("ditto"),
@@ -155,6 +157,7 @@ class ApplyFixture(SetupFixture):
         self.exclusions = tm_prefs.ExcludedList(self.fake, [FAKE_UUID_1])
         self.fake.respond(self.argv("exclude"), effect=self.exclusions.add)
         self.fake.emulate_file_commands()
+        self.fake.emulate_chflags()
         self.fake.respond(["ditto"], prefix=True, effect=self.copy_tree)
 
     def mount_volume(self, _argv: Argv) -> None:
@@ -207,13 +210,22 @@ class HappyPathTest(ApplyFixture):
         )
         self.assertTrue((self.aside / "a.txt").is_file())
         self.assertEqual(stat.S_IMODE(os.stat(self.folder).st_mode), FOLDER_MODE)
-        self.assertIn(f"  3. sudo diskutil mount -mountPoint {q(self.folder)} "
+        self.assertIn(f"  4. sudo diskutil mount -mountPoint {q(self.folder)} "
                       f"{FAKE_UUID_2}", out)  # fmt: skip
         self.assertEqual(self.exclusions.uuids, [FAKE_UUID_1, FAKE_UUID_2])
         self.assertIn(f"add `{line}` to {self.fstab}:", out)
         self.assertIn(f"  rm -rf {q(self.aside)}", out)
         self.assertIn(f"--mode status --path {q(self.folder)}", out)
+        self.assertIn("Done: all 13 steps completed.", out)
+        self.assertEqual(self.fake.flags_of(self.folder), stat.UF_IMMUTABLE)
+
+    def test_no_guard_runs_every_step_but_the_guard(self) -> None:
+        self.script_apply()
+        code, out = self.run_setup(self.options(apply=True, guard=False))
+        self.assertEqual(code, EXIT_OK, out)
+        self.assertEqual(self.fake.calls, self.happy_calls(guard=False))
         self.assertIn("Done: all 12 steps completed.", out)
+        self.assertEqual(self.fake.flags_of(self.folder), 0)
 
     def test_a_system_folder_on_the_new_volume_is_not_counted(self) -> None:
         self.script_apply()
@@ -277,23 +289,26 @@ class FailureTest(ApplyFixture):
     def recoveries(self, *, backup: bool = True) -> List[str]:
         """Every recovery line, most recent first, as a failure at the end prints them."""
         restore = (
-            f"sudo cp {sf_fstab.backup_path(self.fstab)} {self.fstab}"
+            f"sudo cp -- {q(sf_fstab.backup_path(self.fstab))} {q(self.fstab)}"
             if backup
-            else f"sudo rm {self.fstab}"
+            else f"sudo rm -- {q(self.fstab)}"
         )
         return [
             restore,
             f"sudo diskutil unmount {q(self.folder)}",
+            f"sudo chflags -h nouchg {q(self.folder)}",
             f"rmdir {q(self.folder)} && mv {q(self.aside)} {q(self.folder)}",
             f"sudo diskutil apfs deleteVolume {FAKE_UUID_2}",
         ]
 
-    def assert_failed(self, last: Optional[Argv], undone: int, step: int) -> str:
+    def assert_failed(
+        self, last: Optional[Argv], undone: int, step: int, *, guard: bool = True
+    ) -> str:
         """Exit 1 at *step*, the last *undone* recoveries, nothing run after *last*."""
-        code, out = self.run_setup(self.options(apply=True))
+        code, out = self.run_setup(self.options(apply=True, guard=guard))
         self.assertEqual(code, EXIT_FAIL, out)
         self.assertIn(f"FAILED at step {step}:", out)
-        happy = self.happy_calls()
+        happy = self.happy_calls(guard=guard)
         # With no *last*, the run stopped once the added volume was listed.
         stop = (
             happy.index(last) if last is not None else happy.index(self.argv("add")) + 1
@@ -301,7 +316,10 @@ class FailureTest(ApplyFixture):
         expected = happy[: stop + 1]
         self.assertEqual(self.fake.calls, expected)
         recovery = out.split("Recovery, most recent first:\n", 1)[1].splitlines()
-        wanted = self.recoveries()[-undone:] if undone else []
+        recoveries = self.recoveries()
+        if not guard:
+            recoveries.remove(f"sudo chflags -h nouchg {q(self.folder)}")
+        wanted = recoveries[-undone:] if undone else []
         self.assertEqual([line.strip() for line in recovery[: len(wanted)]], wanted)
         self.assertNotIn(f"  {step + 1}. ", out)
         return out
@@ -309,13 +327,14 @@ class FailureTest(ApplyFixture):
     def test_a_failure_at_each_command_step(self) -> None:
         cases: List[Tuple[int, str, int]] = [
             (1, "add", 0),
-            (3, "mount", 2),
-            (4, "own", 3),
-            (5, "chown", 3),
-            (5, "chmod", 3),
-            (6, "exclude", 3),
-            (8, "unmount", 3),
-            (11, "ditto", 4),
+            (3, "guard", 2),
+            (4, "mount", 3),
+            (5, "own", 4),
+            (6, "chown", 4),
+            (6, "chmod", 4),
+            (7, "exclude", 4),
+            (9, "unmount", 4),
+            (12, "ditto", 5),
         ]
         for step, name, undone in cases:
             with self.subTest(step=step, command=name):
@@ -332,13 +351,13 @@ class FailureTest(ApplyFixture):
         self.script_apply()
         self.fail_next("mdutil")
         self.fake.respond_mdutil(self.folder, "/x:\n\tIndexing enabled.\n", once=True)
-        out = self.assert_failed(self.argv("mdstatus"), 3, 9)
+        out = self.assert_failed(self.argv("mdstatus"), 4, 10)
         self.assertIn(" exited 1: boom", out)
 
     def test_a_failed_fstab_rewrite(self) -> None:
         self.script_apply()
         self.fake.respond(["sudo", "install", "-m"], prefix=True, returncode=1)
-        self.assert_failed(self.rewrite()[1], 3, 10)
+        self.assert_failed(self.rewrite()[0], 4, 11)
         self.assertEqual(self.fstab.read_text(encoding="utf-8"), EXISTING_LINE)
 
     def test_a_failed_copy_with_no_fstab_before_says_to_remove_it(self) -> None:
@@ -346,7 +365,7 @@ class FailureTest(ApplyFixture):
         self.script_apply()
         self.fail_next("ditto")
         _, out = self.run_setup(self.options(apply=True))
-        self.assertIn(f"  sudo rm {self.fstab}", out)
+        self.assertIn(f"  sudo rm -- {q(self.fstab)}", out)
 
     def test_a_failed_rename_keeps_the_folder(self) -> None:
         self.script_apply()
@@ -382,9 +401,43 @@ class FailureTest(ApplyFixture):
         self.assertEqual(os.listdir(self.folder), [])
         self.assertTrue((self.aside / "a.txt").is_file())
 
-    def test_a_mount_point_refilled_after_the_recreate_is_not_mounted_over(
+    def test_a_mount_point_refilled_after_the_recreate_is_not_guarded(self) -> None:
+        # Once guarded, the folder's entries could not be moved out of it, which
+        # the failure tells the operator to do: so the guard step refuses first.
+        out = self.refill_after_the_recreate(step=3)
+        self.assertNotIn(self.argv("guard"), self.fake.calls)
+        self.assertNotIn(self.argv("mount"), self.fake.calls)
+        self.assertEqual(self.fake.flags_of(self.folder), 0)
+        self.assertNotIn("chflags", out.split("Recovery", 1)[1])
+
+    def test_entries_under_a_guard_are_refused_with_the_unguard_first(self) -> None:
+        # A guarded folder refuses removing entries and rmdir, so the advice must
+        # clear the guard before it says to move them back.
+        self.script_apply()
+
+        def guard_then_refill(_argv: Argv) -> None:
+            self.fake.set_flags(self.folder, stat.UF_IMMUTABLE)
+            (self.folder / "late.txt").write_bytes(b"late")
+
+        self.fake.respond(self.argv("guard"), effect=guard_then_refill, once=True)
+        out = self.assert_failed(self.argv("guard"), 3, 4)
+        wanted = (
+            f"FAILED at step 4: {self.folder} holds 1 entries written after it "
+            f"was recreated, which the mount would hide: sudo chflags -h nouchg "
+            f"{q(self.folder)}, then move them back into {self.aside}, then "
+            f"{self.put_back()}"
+        )
+        self.assertIn(wanted, out.splitlines())
+        self.assertNotIn(self.argv("mount"), self.fake.calls)
+
+    def test_without_the_guard_a_refilled_mount_point_is_not_mounted_over(
         self,
     ) -> None:
+        self.refill_after_the_recreate(step=3, guard=False)
+        self.assertNotIn(self.argv("mount"), self.fake.calls)
+
+    def refill_after_the_recreate(self, *, step: int, guard: bool = True) -> str:
+        """Refill the folder as the recreate finishes; the run must stop at *step*."""
         self.script_apply()
         real_chmod = os.chmod
 
@@ -396,14 +449,14 @@ class FailureTest(ApplyFixture):
                     (self.folder / name).write_bytes(b"late")
 
         with mock.patch.object(os, "chmod", side_effect=chmod_then_refill):
-            out = self.assert_failed(None, 2, 3)
+            out = self.assert_failed(None, 2, step, guard=guard)
         wanted = (
-            f"FAILED at step 3: {self.folder} holds 2 entries written after it was "
-            f"recreated, which the mount would hide: move them back into "
+            f"FAILED at step {step}: {self.folder} holds 2 entries written after it "
+            f"was recreated, which the mount would hide: move them back into "
             f"{self.aside}, then {self.put_back()}"
         )
         self.assertIn(wanted, out.splitlines())
-        self.assertNotIn(self.argv("mount"), self.fake.calls)
+        return out
 
     def test_the_fstab_recovery_follows_an_fstab_removed_after_validation(
         self,
@@ -412,7 +465,7 @@ class FailureTest(ApplyFixture):
         self.exclude_then(self.fstab.unlink)
         self.fail_next("ditto")
         _, out = self.run_setup(self.options(apply=True))
-        self.assertIn(f"  sudo rm {self.fstab}", out.splitlines())
+        self.assertIn(f"  sudo rm -- {q(self.fstab)}", out.splitlines())
         self.assertNotIn("sudo cp", out.split("Recovery", 1)[1])
 
     def test_the_fstab_recovery_follows_an_fstab_created_after_validation(
@@ -427,7 +480,7 @@ class FailureTest(ApplyFixture):
         self.exclude_then(create)
         self.fail_next("ditto")
         _, out = self.run_setup(self.options(apply=True))
-        restore = f"  sudo cp {sf_fstab.backup_path(self.fstab)} {self.fstab}"
+        restore = f"  sudo cp -- {q(sf_fstab.backup_path(self.fstab))} {q(self.fstab)}"
         self.assertIn(restore, out.splitlines())
         self.assertNotIn("sudo rm", out)
 

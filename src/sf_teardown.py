@@ -19,9 +19,10 @@ tool's empty marker, and the run says which are there. Just before the unmount, 
 folder once more, so nothing written after the copy is hidden by the unmount and then
 deleted with the volume.
 
-Unmounting uncovers the folder the volume was mounted over. It is normally empty; if
-something wrote there while the volume was not mounted, it is moved aside, never
-deleted, and the run says where.
+Unmounting uncovers the folder the volume was mounted over. Its guard (``sf_guard``),
+which an immutable folder would refuse the removal for, is cleared first. It is
+normally empty; if something wrote there while the volume was not mounted, it is moved
+aside, never deleted, and the run says where.
 
 Entry point assumptions: ``run_teardown`` is the ``MODES`` handler, called with
 resolved options; every command goes through the ``Host``, and the folder's copies are
@@ -39,6 +40,7 @@ from typing import TextIO
 
 import sf_commands
 import sf_fstab
+import sf_guard
 import sf_macos
 import sf_privacy
 import sf_unmount
@@ -107,7 +109,7 @@ _STILL_EXCLUDED = (
     "excludes it.\nSee why with {check}; {fix} is the likely fix. Nothing else is "
     "left to do or undo."
 )
-#: Step 2's recovery line: no command undoes it while that would matter. Until step 6
+#: Step 2's recovery line: no command undoes it while that would matter. Until step 7
 #: removes the fstab line, diskutil applies its nobrowse to a mount of the volume even
 #: without -mountOptions, so no mount this tool prints is visible; Time Machine skips a
 #: nobrowse volume with or without an exclusion, and addexclusion -v adds nothing on one.
@@ -116,7 +118,7 @@ _NO_UNDO_FOR_INCLUDE = (
     "skips the volume without an exclusion of its own, and addexclusion -v adds nothing "
     "on a nobrowse mount"
 )
-#: The placeholder the uncovered folder's recovery shows until step 4 has run.
+#: The placeholder the uncovered folder's recovery shows until step 5 has run.
 _UNCOVERED_PLACEHOLDER = "<recreate the uncovered folder>"
 
 
@@ -290,7 +292,7 @@ def _require_unchanged(plan: Teardown) -> None:
     """Refuse if the folder no longer holds exactly what was copied from it.
 
     Run just before the unmount: anything written after the copy would otherwise be
-    hidden by the unmount, never restored, and deleted with the volume in step 7.
+    hidden by the unmount, never restored, and deleted with the volume in step 8.
     """
     difference = manifest_difference(
         volume_manifest(plan.path), volume_manifest(plan.restore)
@@ -331,7 +333,7 @@ def _unmount_step(host: Host, plan: Teardown) -> Step:
 
 
 def _uncovered_step(plan: Teardown, out: TextIO) -> Step:
-    """Step 4: remove the folder the unmount uncovered, or move it aside if not empty.
+    """Step 5: remove the folder the unmount uncovered, or move it aside if not empty.
 
     Which of the two happens is decided when the step runs, since only then is the
     folder visible; the recovery line is whichever undoes what was done.
@@ -359,7 +361,7 @@ def _uncovered_step(plan: Teardown, out: TextIO) -> Step:
 
 
 def _restore_step(host: Host, plan: Teardown) -> Step:
-    """Step 5: rename the copy into the folder's place, and see it is a plain folder."""
+    """Step 6: rename the copy into the folder's place, and see it is a plain folder."""
 
     def restore() -> None:
         _rename_into(plan.restore, plan.path)
@@ -373,7 +375,7 @@ def _restore_step(host: Host, plan: Teardown) -> Step:
 
 
 def _fstab_step(host: Host, plan: Teardown) -> Step:
-    """Step 6: remove the folder's fstab line, and read the fstab back without it."""
+    """Step 7: remove the folder's fstab line, and read the fstab back without it."""
 
     def remove() -> None:
         text = host.read_text(plan.fstab)
@@ -385,15 +387,21 @@ def _fstab_step(host: Host, plan: Teardown) -> Step:
     return Step(
         f"remove the fstab line for {plan.path}: {_COMMAND_JOIN.join(commands)}",
         remove,
-        recover=["sudo", "cp", str(sf_fstab.backup_path(plan.fstab)), str(plan.fstab)],
+        recover=[
+            "sudo",
+            "cp",
+            "--",
+            str(sf_fstab.backup_path(plan.fstab)),
+            str(plan.fstab),
+        ],
     )
 
 
 def _delete_step(host: Host, plan: Teardown) -> Step:
-    """Step 7: delete the volume, and see it gone from every container.
+    """Step 8: delete the volume, and see it gone from every container.
 
     A final cleanup: by now the data is restored and proven, so a failure here is
-    retried on its own, never undone by taking steps 1 to 6 apart.
+    retried on its own, never undone by taking steps 1 to 7 apart.
     """
 
     def gone() -> None:
@@ -407,7 +415,7 @@ def _delete_step(host: Host, plan: Teardown) -> Step:
 
 
 def _backed_up_step(host: Host, plan: Teardown) -> Step:
-    """Step 8: see that Time Machine no longer excludes the plain folder.
+    """Step 9: see that Time Machine no longer excludes the plain folder.
 
     A check only, once the volume is gone: if it fails, the data is already restored,
     so nothing is retried or undone, and the message names the read and the likely fix
@@ -433,6 +441,8 @@ def build_steps(host: Host, plan: Teardown, out: TextIO) -> list[Step]:
         _copy_step(host, plan),
         _include_step(host, plan),
         _unmount_step(host, plan),
+        # Step 4: the uncovered folder's guard, which would refuse step 5's rmdir or mv.
+        sf_guard.unguard_step(host, plan.path),
         _uncovered_step(plan, out),
         _restore_step(host, plan),
         _fstab_step(host, plan),

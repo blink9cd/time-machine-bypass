@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 import sf_options
+from sf_errors import ToolError
 
 
 def _options(name: "str | None") -> sf_options.Options:
@@ -26,11 +27,20 @@ class VolumeNameTest(unittest.TestCase):
     def test_an_explicit_name_wins(self) -> None:
         self.assertEqual(_options("mine").volume_name, "mine")
 
+    def test_validate_volume_name_rejects_unsafe_names(self) -> None:
+        self.assertIsNone(sf_options.validate_volume_name("snapfree-work"))
+        sf_options.require_volume_name("snapfree-work")
+        for bad in ("", "-nomount", "a/b", "bad\nname", "bad\x7fname"):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(sf_options.validate_volume_name(bad))
+                with self.assertRaises(ToolError):
+                    sf_options.require_volume_name(bad)
+
 
 class ConstantsTest(unittest.TestCase):
     def test_modes_and_default_percent(self) -> None:
         self.assertEqual(
-            sf_options.MODE_NAMES, ("setup", "status", "resize", "teardown")
+            sf_options.MODE_NAMES, ("setup", "status", "resize", "teardown", "guard")
         )
         self.assertEqual(sf_options.DEFAULT_WARN_PERCENT, 90)
 

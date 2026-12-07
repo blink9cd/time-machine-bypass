@@ -1,8 +1,10 @@
 """Setup mode: move a folder onto a new APFS volume mounted at the same path.
 
 ``run_setup`` validates every precondition first (a refusal is a ``ToolError``, which
-the entry point turns into exit 2), then builds the whole twelve-step plan and hands it to
-``sf_plan.run_plan``, which prints it as a dry run or performs it with ``--apply``.
+the entry point turns into exit 2), then builds the whole thirteen-step plan and hands it
+to ``sf_plan.run_plan``, which prints it as a dry run or performs it with ``--apply``.
+The step numbers below count step 3, the mount-point guard; ``--no-guard`` leaves it out,
+and each later step then numbers one lower.
 
 The steps run in safe-failure order: the data stays recoverable after each one, and the
 fstab is written only once the volume has been proven to mount. The original folder is
@@ -26,13 +28,14 @@ from typing import Optional, TextIO
 
 import sf_commands
 import sf_fstab
+import sf_guard
 import sf_macos
 import sf_privacy
 import sf_spotlight
 import sf_unmount
 from sf_errors import ToolError
 from sf_host import COMMAND_TIMEOUT, COPY_TIMEOUT, Host, format_argv, run_checked
-from sf_options import Options
+from sf_options import Options, require_volume_name
 from sf_plan import Arg, ConfirmFailed, Slot, Step, command_step, run_plan
 from sf_size import SPACE_MARGIN, format_size, quota_arg
 from sf_walk import (
@@ -151,6 +154,7 @@ def validate(opts: Options, host: Host) -> SetupFacts:
     text = _read_fstab(host, opts.fstab)
     _check_unconfigured(host, opts.path, text)
     apfs = sf_macos.require_apfs(sf_macos.volume_info(host, opts.path), opts.path)
+    require_volume_name(opts.volume_name)
     _check_name_free(host, apfs.container, opts.volume_name)
     _check_space(tree_stats(opts.path), quota, apfs.container_free)
     # An empty marker of the tool's name is copied as it is; anything else is refused.
@@ -170,7 +174,7 @@ def validate(opts: Options, host: Host) -> SetupFacts:
     )
 
 
-# -- plan: steps 1 to 3, the volume and the mount --------------------------------------
+# -- plan: steps 1 to 4, the volume, the guard and the mount ---------------------------
 
 
 def _add_volume_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
@@ -218,7 +222,7 @@ def _move_aside(facts: SetupFacts) -> None:
     """
     os.rename(facts.path, facts.aside)
     try:
-        os.mkdir(facts.path)
+        os.mkdir(facts.path, 0o700)
         os.chmod(facts.path, facts.mode)
     except OSError as exc:
         raise ToolError(
@@ -234,24 +238,27 @@ def _aside_step(facts: SetupFacts) -> Step:
     return Step(display, lambda: _move_aside(facts), _put_back(facts))
 
 
-def _require_empty(facts: SetupFacts) -> None:
+def _require_empty(host: Host, facts: SetupFacts) -> None:
     """Refuse to mount over a folder that gained entries since it was recreated.
 
-    The mount would hide them, and they are not in the aside the copy reads from.
+    The mount would hide them, and they are not in the aside the copy reads from. A
+    guarded folder refuses their removal, so the advice then clears the guard first.
     """
     count = len(os.listdir(facts.path))
     if count:
+        guarded = sf_guard.is_guarded(host.flags_of(facts.path))
+        unguard = format_argv(sf_guard.unguard_argv(facts.path)) + ", then "
         raise ToolError(
             f"{facts.path} holds {count} entries written after it was recreated, "
-            f"which the mount would hide: move them back into {facts.aside}, then "
-            f"{_put_back(facts)}"
+            f"which the mount would hide: {unguard if guarded else ''}move them "
+            f"back into {facts.aside}, then {_put_back(facts)}"
         )
 
 
 def _require_still_empty(facts: SetupFacts) -> None:
     """Refuse to mount the volume again over entries written while it was unmounted.
 
-    Step 8's remount uncovers the bare folder for a moment; anything written there
+    Step 9's remount uncovers the bare folder for a moment; anything written there
     then would be hidden by the mount, and is not in the aside the copy reads from.
     """
     names = sorted(os.listdir(facts.path))
@@ -264,11 +271,26 @@ def _require_still_empty(facts: SetupFacts) -> None:
         )
 
 
-def _mount_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
-    """Step 3: mount the new volume at the folder, visible; confirm it is that volume.
+def _refusing_entries(host: Host, facts: SetupFacts, step: Step) -> Step:
+    """*step*, refused first if the folder gained entries since it was recreated."""
 
-    Visible so that step 6's exclusion takes, which it does not on a nobrowse mount;
-    step 8 remounts it nobrowse.
+    def act() -> None:
+        _require_empty(host, facts)
+        step.action()
+
+    return replace(step, action=act)
+
+
+def _guard_step(host: Host, facts: SetupFacts) -> Step:
+    """Step 3: make the empty folder immutable, refused first if it gained entries."""
+    return _refusing_entries(host, facts, sf_guard.guard_step(host, facts.path))
+
+
+def _mount_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
+    """Step 4: mount the new volume at the folder, visible; confirm it is that volume.
+
+    Visible so that step 7's exclusion takes, which it does not on a nobrowse mount;
+    step 9 remounts it nobrowse.
     """
 
     def mounted() -> None:
@@ -281,15 +303,10 @@ def _mount_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
     argv = sf_unmount.mount_argv(facts.path, uuid, visible=True)
     recover = ["sudo", "diskutil", "unmount", str(facts.path)]
     step = command_step(host, argv, COMMAND_TIMEOUT, recover=recover, confirm=mounted)
-
-    def act() -> None:
-        _require_empty(facts)
-        step.action()
-
-    return replace(step, action=act)
+    return _refusing_entries(host, facts, step)
 
 
-# -- plan: steps 4 to 9, the volume's settings -----------------------------------------
+# -- plan: steps 5 to 10, the volume's settings ----------------------------------------
 
 
 def _ownership_honored(host: Host, path: Path) -> bool:
@@ -300,7 +317,7 @@ def _ownership_honored(host: Host, path: Path) -> bool:
 
 
 def _ownership_step(host: Host, facts: SetupFacts) -> Step:
-    """Step 4: enable ownership, only if the mounted volume ignores it."""
+    """Step 5: enable ownership, only if the mounted volume ignores it."""
     argv = ["sudo", "diskutil", "enableOwnership", str(facts.path)]
 
     def enable() -> None:
@@ -316,7 +333,7 @@ def _ownership_step(host: Host, facts: SetupFacts) -> Step:
 
 
 def _owner_step(host: Host, facts: SetupFacts) -> Step:
-    """Step 5: give the volume's root the folder's owner and mode; confirm by stat."""
+    """Step 6: give the volume's root the folder's owner and mode; confirm by stat."""
     path, mode = str(facts.path), _mode_text(facts.mode)
     chown = ["sudo", "chown", f"{facts.uid}:{facts.gid}", path]
     chmod = ["sudo", "chmod", mode, path]
@@ -336,9 +353,9 @@ def _owner_step(host: Host, facts: SetupFacts) -> Step:
 
 
 def _exclusion_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
-    """Step 6: exclude the whole volume from Time Machine; confirm the exclusion.
+    """Step 7: exclude the whole volume from Time Machine; confirm the exclusion.
 
-    It runs while step 3's mount is still visible: on a nobrowse mount
+    It runs while step 4's mount is still visible: on a nobrowse mount
     ``addexclusion -v`` exits 0 and lists nothing. Confirmed by Time
     Machine's own list of excluded volumes, never ``isexcluded``, which reports any
     nobrowse volume excluded, so it would pass once the volume is hidden whatever
@@ -354,12 +371,12 @@ def _exclusion_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
     )
 
 
-# -- plan: steps 10 to 12, the fstab, the copy and the report --------------------------
+# -- plan: steps 11 to 13, the fstab, the copy and the report --------------------------
 
 
 @dataclass
 class _FstabSeen:
-    """Whether the fstab existed when step 10 read it, so its recovery matches.
+    """Whether the fstab existed when step 11 read it, so its recovery matches.
 
     Starts as validation saw it and is overwritten as the step reads the fstab just
     before rewriting it, because ``replace_fstab`` backs up only a file it finds then.
@@ -371,9 +388,8 @@ class _FstabSeen:
 def _fstab_recovery(fstab: Path, seen: _FstabSeen) -> str:
     """How to put the fstab back: restore the backup, or remove a file setup created."""
     if seen.existed:
-        backup = sf_fstab.backup_path(fstab)
-        return format_argv(["sudo", "cp", str(backup), str(fstab)])
-    return format_argv(["sudo", "rm", str(fstab)])
+        return sf_fstab.restore_command(fstab)
+    return format_argv(["sudo", "rm", "--", str(fstab)])
 
 
 def _write_fstab(host: Host, facts: SetupFacts, uuid: Slot, seen: _FstabSeen) -> None:
@@ -390,7 +406,7 @@ def _write_fstab(host: Host, facts: SetupFacts, uuid: Slot, seen: _FstabSeen) ->
 
 
 def _fstab_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
-    """Step 10: add the boot-time mount line, now the volume is proven to mount."""
+    """Step 11: add the boot-time mount line, now the volume is proven to mount."""
 
     def describe() -> str:
         line = sf_fstab.render_line(uuid.text(), facts.path)
@@ -410,7 +426,7 @@ def _fstab_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
 
 
 def _copy_step(host: Host, facts: SetupFacts) -> Step:
-    """Step 11: copy the data back in as the user; confirm every entry matches."""
+    """Step 12: copy the data back in as the user; confirm every entry matches."""
 
     def matches() -> None:
         # The new volume's root gains macOS's own entries once mounted (.fseventsd)
@@ -435,7 +451,7 @@ def status_command(opts: Options) -> str:
 
 
 def _report_step(facts: SetupFacts, status: str, out: TextIO) -> Step:
-    """Step 12: say where the original is and how to delete it; never delete it."""
+    """Step 13: say where the original is and how to delete it; never delete it."""
 
     def report() -> None:
         print(f"The original folder is kept at {facts.aside}.", file=out)
@@ -450,11 +466,12 @@ def _report_step(facts: SetupFacts, status: str, out: TextIO) -> Step:
 
 
 def plan(opts: Options, host: Host, facts: SetupFacts, out: TextIO) -> list[Step]:
-    """The twelve steps, in safe-failure order; the new UUID shared through one slot."""
+    """The thirteen steps, in safe-failure order; the new UUID shared through one slot."""
     uuid = Slot(UUID_PLACEHOLDER)
     return [
         _add_volume_step(host, facts, uuid),
         _aside_step(facts),
+        *([_guard_step(host, facts)] if opts.guard else []),
         _mount_step(host, facts, uuid),
         _ownership_step(host, facts),
         _owner_step(host, facts),

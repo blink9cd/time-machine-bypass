@@ -49,7 +49,7 @@ from sf_fstab import (
 from sf_commands import finish_command
 from sf_fstab_steps import fstab_step
 from sf_host import COMMAND_TIMEOUT, Host, run_checked
-from sf_options import Options, volume_name_stem
+from sf_options import Options, require_volume_name, volume_name_stem
 from sf_plan import (
     Arg,
     ConfirmFailed,
@@ -205,6 +205,7 @@ def validate_resize(opts: Options, host: Host) -> ResizeJob:
     _require_room(old.in_use, quota, container)
     stamp = host.now()
     name = new_volume_name(old.name, stamp)
+    require_volume_name(name)
     temp = temp_mount_point(opts.path, stamp)
     _require_free_names(container, name, temp)
     root = os.stat(opts.path)

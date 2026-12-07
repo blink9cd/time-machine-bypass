@@ -16,6 +16,7 @@ from __future__ import annotations
 import functools
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,8 +51,8 @@ IN_USE = 5 * GB
 NEW_QUOTA = 20 * GB
 NEW_QUOTA_ARG = "20g"
 #: The folder's root mode, set on purpose to differ from mkdir's default.
-FOLDER_MODE = 0o750
-FOLDER_MODE_ARG = "750"
+FOLDER_MODE = 0o777 if sys.platform == "win32" else 0o750
+FOLDER_MODE_ARG = f"{FOLDER_MODE:o}"
 #: Where the parent folder's volume is mounted, as diskutil would report it.
 PARENT_MOUNT = "/System/Volumes/Data"
 #: What diskutil says, on stderr, for an identifier it cannot find.
@@ -204,8 +205,8 @@ class ResizeCase(unittest.TestCase):
             "chmod": ["sudo", "chmod", FOLDER_MODE_ARG, temp],
             "mdutil": ["sudo", "mdutil", "-i", "off", temp],
             "exclude": ["sudo", "tmutil", "addexclusion", "-v", temp],
-            "ditto": ["ditto", f"{path}/a.txt", f"{temp}/a.txt"],
-            "ditto sub": ["ditto", f"{path}/sub", f"{temp}/sub"],
+            "ditto": ["ditto", str(self.path / "a.txt"), str(self.temp / "a.txt")],
+            "ditto sub": ["ditto", str(self.path / "sub"), str(self.temp / "sub")],
             "unmount temp": ["sudo", "diskutil", "unmount", temp],
             "unmount path": ["sudo", "diskutil", "unmount", path],
             "mount path": self.mount_argv(self.path, NEW),
@@ -271,6 +272,15 @@ class ResizeCase(unittest.TestCase):
         """
         checker = functools.partial(
             sf_walk.check_private_entries, lstat=fake_host.root_owned_lstat
+        )
+        patcher = mock.patch.object(sf_resize, "check_private_entries", checker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def as_user_made(self) -> None:
+        """Make validation read volume-private entries as user-owned on every OS."""
+        checker = functools.partial(
+            sf_walk.check_private_entries, lstat=fake_host.user_owned_lstat
         )
         patcher = mock.patch.object(sf_resize, "check_private_entries", checker)
         patcher.start()

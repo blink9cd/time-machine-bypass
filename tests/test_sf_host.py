@@ -122,6 +122,15 @@ class RealHostTest(unittest.TestCase):
         self.assertEqual(kwargs["stderr"], subprocess.PIPE)
         process.communicate.assert_called_once_with(timeout=5.0)
 
+    def test_flags_of_a_plain_folder_is_zero(self) -> None:
+        self.assertEqual(self.host.flags_of(self.tmp), 0)
+
+    def test_flags_of_reads_st_flags_without_following_a_link(self) -> None:
+        info = mock.Mock(st_flags=stat.UF_IMMUTABLE)
+        with mock.patch.object(sf_host.os, "lstat", return_value=info) as lstat:
+            self.assertEqual(self.host.flags_of(self.tmp), stat.UF_IMMUTABLE)
+        lstat.assert_called_once_with(self.tmp)
+
     def test_a_command_past_its_timeout_is_a_tool_error(self) -> None:
         argv = [sys.executable, "-c", "import time; time.sleep(30)"]
         with self.assertRaises(ToolError) as caught:
@@ -136,6 +145,10 @@ class RealHostTest(unittest.TestCase):
                 self.host.run(argv, 0.5)
         self.assertLess(time.monotonic() - started, _PROMPT)
 
+    @unittest.skipIf(
+        sys.platform == "win32",
+        "POSIX pipe close semantics; Windows reader thread waits for grandchild handle",
+    )
     def test_a_grandchild_holding_the_pipes_does_not_hold_the_call(self) -> None:
         # The direct child exits on SIGTERM, but a grandchild keeps the captured pipes
         # open: the call must return without reading them to the end.
@@ -193,7 +206,8 @@ class RealHostTest(unittest.TestCase):
         path = self.host.write_temp("line one\n")
         self.assertEqual(path.parent, self.tmp)
         self.assertEqual(path.read_bytes(), b"line one\n")
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_ids_and_platform_are_the_processes_own(self) -> None:
         if sys.platform == "win32":  # pragma: only-on win32

@@ -10,7 +10,8 @@ diskutil, tmutil, mdutil, sudo, ditto or a real fstab. What it scripts, and how:
   by that match, so a test can queue "the next read says X" over a reply set up
   earlier (a confirm step's re-read, say); otherwise the earliest registered answers. An argv nothing matches raises ``UnscriptedCommand``, an
   ``AssertionError``, so an unexpected command fails the test where it happens rather
-  than reading as a command that succeeded.
+  than reading as a command that succeeded. The matching lives in
+  ``tests/fake_replies.py``, which this module's ``FakeHost`` builds on.
 * **Effects.** A reply may carry ``effect``, called with the argv tuple before the reply
   is returned. It can change the fake's state (``mount`` a folder), raise (a
   ``ToolError`` for a timeout), or return a whole ``RunResult`` to use instead.
@@ -32,6 +33,10 @@ diskutil, tmutil, mdutil, sudo, ditto or a real fstab. What it scripts, and how:
   Machine was never set up), so the default is a granted machine. ``getenv`` reads
   ``env``, empty unless a test fills it, never the test runner's own environment.
   ``sleep`` returns at once and records each wait in ``sleeps``.
+* **File flags.** ``flags_of`` reports the flags ``set_flags`` gave a path, and 0 for
+  any other, never the real file's. ``emulate_chflags()`` makes ``sudo chflags -h uchg``
+  and ``sudo chflags -h nouchg`` set and clear the immutable flag there, as the real
+  commands would on the folder a volume mounts over.
 * **Files.** ``read_text`` reads the real file, which a test keeps in its own temporary
   folder; ``write_temp`` writes into that folder and records the path in ``temps``.
   ``emulate_file_commands()`` makes ``sudo cp``, ``sudo install`` and ``sudo mv -f``
@@ -61,12 +66,15 @@ import itertools
 import os
 import plistlib
 import shutil
-from dataclasses import dataclass
+import stat
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Optional, Sequence
 
 import sf_macos
 from sf_host import RunResult
+from tests.fake_replies import Effect as Effect
+from tests.fake_replies import ScriptedReplies
+from tests.fake_replies import UnscriptedCommand as UnscriptedCommand
 
 #: Obvious fakes: RFC 4122 version-4 shaped, all zeros but the last digits.
 FAKE_UUID_1 = "00000000-0000-4000-8000-000000000001"
@@ -87,35 +95,8 @@ _FIRST_FAKE_SLICE = 100
 _NO_SUCH_DISK = b"Could not find disk: "
 _INFO_PREFIX = ("diskutil", "info", "-plist")
 
-Effect = Callable[[tuple[str, ...]], Optional[RunResult]]
 
-
-class UnscriptedCommand(AssertionError):
-    """The code under test ran a command no reply was registered for."""
-
-
-@dataclass
-class _Reply:
-    """One registered reply and how it matches."""
-
-    argv: tuple[str, ...]
-    prefix: bool
-    once: bool
-    returncode: int
-    stdout: bytes
-    stderr: bytes
-    effect: Optional[Effect]
-
-    def specificity(self, argv: tuple[str, ...]) -> Optional[int]:
-        """How closely this reply matches *argv*: higher wins, None for no match."""
-        if self.prefix:
-            matched = argv[: len(self.argv)] == self.argv
-            return len(self.argv) if matched else None
-        # One above any prefix of the same argv, so an exact match always wins.
-        return len(argv) + 1 if argv == self.argv else None
-
-
-class FakeHost:
+class FakeHost(ScriptedReplies):
     """A ``Host`` whose machine is a script; see the module docstring."""
 
     def __init__(
@@ -128,6 +109,7 @@ class FakeHost:
         stamp: str = FAKE_STAMP,
     ) -> None:
         """Script a host whose files live in *temp_dir*, a test's temporary folder."""
+        super().__init__()
         self.temp_dir = Path(os.path.realpath(temp_dir))
         self.platform = platform
         self._uid = uid
@@ -136,7 +118,6 @@ class FakeHost:
         self.calls: list[tuple[str, ...]] = []
         self.timeouts: list[float] = []
         self.temps: list[Path] = []
-        self._replies: list[_Reply] = []
         self._devices: dict[str, int] = {}
         self._next_device = itertools.count(_FIRST_FAKE_DEVICE)
         self._device_names: dict[str, str] = {}
@@ -146,41 +127,9 @@ class FakeHost:
         self.probe_error: Optional[OSError] = None
         self.env: dict[str, str] = {}
         self.sleeps: list[float] = []
+        self._flags: dict[str, int] = {}
 
     # -- commands ---------------------------------------------------------------------
-
-    def respond(
-        self,
-        argv: Sequence[str],
-        *,
-        returncode: int = 0,
-        stdout: bytes = b"",
-        stderr: bytes = b"",
-        effect: Optional[Effect] = None,
-        prefix: bool = False,
-        once: bool = False,
-    ) -> None:
-        """Register a reply for *argv* (or, with *prefix*, any argv starting with it)."""
-        self._replies.append(
-            _Reply(tuple(argv), prefix, once, returncode, stdout, stderr, effect)
-        )
-
-    def _match(self, argv: tuple[str, ...]) -> _Reply:
-        """The reply that answers *argv*, using up a once-only one."""
-        best: Optional[_Reply] = None
-        best_score = (-1, False)
-        for reply in self._replies:
-            specificity = reply.specificity(argv)
-            # A once-only reply outranks a standing one of equal specificity, so a
-            # test can queue "the next read says X" over a reply set up earlier.
-            score = (-1 if specificity is None else specificity, reply.once)
-            if specificity is not None and score > best_score:
-                best, best_score = reply, score
-        if best is None:
-            raise UnscriptedCommand(f"no scripted reply for: {' '.join(argv)}")
-        if best.once:
-            self._replies.remove(best)
-        return best
 
     def run(self, argv: Sequence[str], timeout: float) -> RunResult:
         """Log the call, apply the matching reply's effect, and return its result."""
@@ -210,7 +159,10 @@ class FakeHost:
         ):
             return None
         target = argv[-1]
-        if not target.startswith("/") or os.path.realpath(target) in self._devices:
+        if (
+            not (target.startswith("/") or Path(target).is_absolute())
+            or os.path.realpath(target) in self._devices
+        ):
             return None
         return RunResult(argv, 1, b"", _NO_SUCH_DISK + target.encode("utf-8"))
 
@@ -291,6 +243,29 @@ class FakeHost:
     def sleep(self, seconds: float) -> None:
         """Record the wait and return at once."""
         self.sleeps.append(seconds)
+
+    # -- file flags -------------------------------------------------------------------
+
+    def flags_of(self, path: Path) -> int:
+        """The flags ``set_flags`` gave *path*, or 0: never the real file's."""
+        return self._flags.get(os.path.realpath(path), 0)
+
+    def set_flags(self, path: Path, flags: int) -> None:
+        """Make ``flags_of(path)`` report *flags*."""
+        self._flags[os.path.realpath(path)] = flags
+
+    def _chflags(self, argv: tuple[str, ...]) -> None:
+        """``sudo chflags -h uchg|nouchg PATH``: set or clear the immutable flag."""
+        path = Path(argv[-1])
+        flags = self.flags_of(path) & ~stat.UF_IMMUTABLE
+        self.set_flags(path, flags | (stat.UF_IMMUTABLE if argv[-2] == "uchg" else 0))
+
+    def emulate_chflags(self) -> None:
+        """Make ``sudo chflags -h uchg`` and ``sudo chflags -h nouchg`` change ``flags_of``."""
+        for flag in ("uchg", "nouchg"):
+            self.respond(
+                ["sudo", "chflags", "-h", flag], prefix=True, effect=self._chflags
+            )
 
     # -- the sudo file commands, performed on the temporary folder --------------------
 
@@ -475,7 +450,7 @@ def apfs_list_plist(containers: Sequence[dict[str, object]]) -> bytes:
 
 def isexcluded_plist(path: Path, *, excluded: bool) -> bytes:
     """``tmutil isexcluded -X`` output: an array of one dict, IsExcluded 0 or 1."""
-    return plistlib.dumps([{"Path": str(path), "IsExcluded": int(excluded)}])
+    return plistlib.dumps([{"Path": path.as_posix(), "IsExcluded": int(excluded)}])
 
 
 #: Where ``st_uid`` sits in an ``os.stat_result`` read as a sequence.
@@ -493,4 +468,16 @@ def root_owned_lstat(path: str) -> os.stat_result:
     """
     fields = list(os.lstat(path))
     fields[_UID_INDEX] = ROOT_UID
+    return os.stat_result(fields)
+
+
+def user_owned_lstat(path: str) -> os.stat_result:
+    """``os.lstat(path)``, except that the entry reads as owned by a non-root user.
+
+    Windows reports ``st_uid == 0`` for every file, matching ``ROOT_UID``; handed to
+    ``sf_walk.check_private_entries`` this makes a folder the test created read as
+    user-owned on every platform.
+    """
+    fields = list(os.lstat(path))
+    fields[_UID_INDEX] = FAKE_UID
     return os.stat_result(fields)

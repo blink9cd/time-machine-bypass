@@ -12,6 +12,8 @@ import sf_fstab
 
 _FOLDER = Path("/fake/my work")
 _FSTAB = Path("/fake/other fstab")
+_FOLDER_Q = f"'{_FOLDER}'"
+_FSTAB_Q = f"'{_FSTAB}'"
 
 
 def _patched_argv(argv0: str) -> ContextManager[object]:
@@ -22,15 +24,15 @@ class ToolCommandTest(unittest.TestCase):
     def test_runs_the_file_by_its_own_name_under_python3(self) -> None:
         with _patched_argv("/some/where/tool.py"):
             line = sf_commands.status_command(_FOLDER, sf_fstab.DEFAULT_FSTAB)
-        self.assertEqual(line, "python3 tool.py --mode status --path '/fake/my work'")
+        self.assertEqual(line, f"python3 tool.py --mode status --path {_FOLDER_Q}")
 
     def test_a_non_default_fstab_is_carried(self) -> None:
         with _patched_argv("apfs_tm_snapfree.py"):
             line = sf_commands.status_command(_FOLDER, _FSTAB)
         self.assertEqual(
             line,
-            "python3 apfs_tm_snapfree.py --mode status --path '/fake/my work' "
-            "--fstab '/fake/other fstab'",
+            f"python3 apfs_tm_snapfree.py --mode status --path {_FOLDER_Q} "
+            f"--fstab {_FSTAB_Q}",
         )
 
     def test_the_finish_command_applies(self) -> None:
@@ -38,14 +40,23 @@ class ToolCommandTest(unittest.TestCase):
             line = sf_commands.finish_command(_FOLDER, sf_fstab.DEFAULT_FSTAB)
         self.assertEqual(
             line,
-            "python3 apfs_tm_snapfree.py --mode resize --path '/fake/my work' "
+            f"python3 apfs_tm_snapfree.py --mode resize --path {_FOLDER_Q} "
             "--finish --apply",
         )
 
     def test_the_finish_command_carries_a_non_default_fstab(self) -> None:
         with _patched_argv("apfs_tm_snapfree.py"):
             line = sf_commands.finish_command(_FOLDER, _FSTAB)
-        self.assertTrue(line.endswith("--finish --apply --fstab '/fake/other fstab'"))
+        self.assertTrue(line.endswith(f"--finish --apply --fstab {_FSTAB_Q}"))
+
+    def test_the_guard_command_applies_and_carries_the_fstab(self) -> None:
+        with _patched_argv("apfs_tm_snapfree.py"):
+            line = sf_commands.guard_command(_FOLDER, _FSTAB)
+        self.assertEqual(
+            line,
+            f"python3 apfs_tm_snapfree.py --mode guard --path {_FOLDER_Q} "
+            f"--apply --fstab {_FSTAB_Q}",
+        )
 
     def test_a_program_name_needing_quotes_is_quoted(self) -> None:
         with _patched_argv("/x/my tool.py"):

@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import io
 import os
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Callable
 
 import sf_resize
+import sf_host
 import sf_unmount
 from sf_errors import EXIT_FAIL, EXIT_OK, ToolError
 from sf_fstab import is_mount_point
@@ -70,7 +72,7 @@ class _UnmountCase(unittest.TestCase):
             confirm=self.confirm(),
             hint=hint or None,
         )
-        self.assertEqual(step.shown(), " ".join(self.argv))
+        self.assertEqual(step.shown(), sf_host.format_argv(self.argv))
         step.action()
 
 
@@ -79,20 +81,27 @@ class MountArgvTest(unittest.TestCase):
         # nobrowse by default: a visible mount is what Spotlight's mds opens, and the
         # only mount it was ever seen to hold.
         uuid = Slot("<uuid>")
-        argv = sf_unmount.mount_argv(Path("/w"), uuid)
+        where = Path("/w")
+        qw = shlex.quote(str(where))
+        argv = sf_unmount.mount_argv(where, uuid)
         self.assertEqual(
             render(argv),
-            "sudo diskutil mount -mountOptions nobrowse -mountPoint /w <uuid>",
+            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {qw} <uuid>",
         )
         uuid.set("U")
-        self.assertEqual(render(argv), "sudo diskutil mount -mountOptions nobrowse "
-                         "-mountPoint /w U")  # fmt: skip
+        self.assertEqual(
+            render(argv),
+            f"sudo diskutil mount -mountOptions nobrowse -mountPoint {qw} U",
+        )
 
     def test_a_first_mount_may_be_visible(self) -> None:
         # tmutil addexclusion -v is a silent no-op on a nobrowse mount, so
         # a new volume's first mount is visible, for the exclusion to take.
-        argv = sf_unmount.mount_argv(Path("/w"), "U", visible=True)
-        self.assertEqual(render(argv), "sudo diskutil mount -mountPoint /w U")
+        where = Path("/w")
+        argv = sf_unmount.mount_argv(where, "U", visible=True)
+        self.assertEqual(
+            render(argv), f"sudo diskutil mount -mountPoint {shlex.quote(str(where))} U"
+        )
 
 
 class ScheduleTest(unittest.TestCase):
@@ -169,7 +178,7 @@ class RetryTest(_UnmountCase):
         self.assertEqual(self.fake.sleeps, [])
         self.assertEqual(
             str(caught.exception),
-            f"sudo diskutil unmount {self.where} exited 1: boom\nhint",
+            f"sudo diskutil unmount {shlex.quote(str(self.where))} exited 1: boom\nhint",
         )
 
     def test_a_refusal_the_poll_sees_unmounted_anyway_succeeds(self) -> None:

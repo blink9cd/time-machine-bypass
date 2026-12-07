@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import io
 import os
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import sf_host
 import sf_spotlight
 import sf_unmount
 from sf_errors import EXIT_FAIL, EXIT_OK, ToolError
@@ -53,7 +55,7 @@ class _VolumeCase(unittest.TestCase):
 
     def mount_line(self) -> str:
         """That mount as the tool prints it."""
-        return " ".join(self.mount_argv())
+        return sf_host.format_argv(self.mount_argv())
 
 
 class MarkerStepTest(_VolumeCase):
@@ -67,7 +69,9 @@ class MarkerStepTest(_VolumeCase):
 
     def test_its_display_names_the_file_and_why(self) -> None:
         shown = sf_spotlight.marker_step(self.where).shown()
-        self.assertTrue(shown.startswith(f"touch {self.marker} "), shown)
+        self.assertTrue(
+            shown.startswith(f"touch {shlex.quote(str(self.marker))} "), shown
+        )
         self.assertIn("Spotlight", shown)
 
     def test_an_empty_marker_already_there_is_kept(self) -> None:
@@ -118,10 +122,12 @@ class RemountStepTest(_VolumeCase):
     def test_its_display_is_the_two_commands_with_the_uuid_once_known(self) -> None:
         unset = Slot("<new-volume-uuid>")
         step = sf_spotlight.remount_step(self.fake, self.where, unset)
-        unmount = " ".join(self.unmount)
+        unmount = sf_host.format_argv(self.unmount)
         shown = step.shown()
         self.assertTrue(shown.startswith(f"{unmount} && "), shown)
-        self.assertIn("-mountPoint " + str(self.where) + " <new-volume-uuid>", shown)
+        self.assertIn(
+            f"-mountPoint {shlex.quote(str(self.where))} <new-volume-uuid>", shown
+        )
         unset.set(FAKE_UUID_2)
         self.assertIn(self.mount_line(), step.shown())
 
@@ -257,7 +263,7 @@ class OffStepTest(_VolumeCase):
 
     def test_its_display_is_the_command(self) -> None:
         step = sf_spotlight.off_step(self.fake, self.where)
-        self.assertEqual(step.shown(), " ".join(self.off_argv()))
+        self.assertEqual(step.shown(), sf_host.format_argv(self.off_argv()))
         self.assertIsNone(step.recovery_line())
 
     def test_a_failed_exit_on_a_volume_read_disabled_passes(self) -> None:

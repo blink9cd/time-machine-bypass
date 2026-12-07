@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import io
 import os
+import shlex
 import shutil
 import stat
 import tempfile
@@ -144,6 +145,15 @@ class TeardownFixture(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def as_user_made(self) -> None:
+        """Make validation read volume-private entries as user-owned on every OS."""
+        checker = functools.partial(
+            sf_walk.check_private_entries, lstat=fake_host.user_owned_lstat
+        )
+        patcher = mock.patch.object(sf_teardown, "check_private_entries", checker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def add_volume_private(self) -> None:
         """Give the volume root a ``.fseventsd`` the user cannot list, as macOS does.
 
@@ -173,7 +183,7 @@ class TeardownFixture(unittest.TestCase):
         """
 
         def effect(_argv: Tuple[str, ...]) -> None:
-            # os.replace, not a rename: a test refuses os.rename to fail step 5.
+            # os.replace, not a rename: a test refuses os.rename to fail step 6.
             os.replace(self.folder, self.store)
             self.folder.mkdir()
             for name in late:
@@ -195,6 +205,9 @@ class TeardownFixture(unittest.TestCase):
             ["sudo", "diskutil", "unmount", folder], effect=self._unmount(late)
         )
         self.fake.emulate_file_commands()
+        # The folder under the volume is guarded, as setup leaves it.
+        self.fake.set_flags(self.folder, stat.UF_IMMUTABLE)
+        self.fake.emulate_chflags()
         self.fake.respond(["sudo", "diskutil", "apfs", "deleteVolume", VOLUME_UUID])
         self.fake.respond_apfs_list([self.container(with_volume=False)])
 
@@ -229,29 +242,35 @@ class DryRunTest(TeardownFixture):
         mode = stat.S_IMODE(os.stat(folder).st_mode)
         private = ", ".join(sorted(VOLUME_PRIVATE))
         rewrite = " && ".join(sf_fstab.describe_rewrite(fstab, backup=True))
+        qf, qr = shlex.quote(str(folder)), shlex.quote(str(restore))
+
+        def q(value: object) -> str:
+            return shlex.quote(str(value))
+
         expected_steps = [
             f"  1. copy each entry at the top of {folder} into {restore}, all but "
             f"the volume's own {private} and this tool's {NEVER_INDEX} (as listed "
             "when this step prints):",
-            f"       mkdir -m {mode:04o} {restore}",
-            f"       ditto {folder}/a.txt {restore}/a.txt",
-            f"       ln -s -- a.txt {restore}/link",
-            f"       ditto {folder}/sub {restore}/sub",
-            f"  2. sudo tmutil removeexclusion -v {folder}",
-            f"  3. sudo diskutil unmount {folder}",
-            f"  4. rmdir {folder} (or move it to {self.hidden} if not empty)",
-            f"  5. mv {restore} {folder}",
-            f"  6. remove the fstab line for {folder}: {rewrite}",
-            f"  7. sudo diskutil apfs deleteVolume {VOLUME_UUID}",
-            f"  8. tmutil isexcluded -X {folder}",
+            f"       mkdir -m {mode:04o} {qr}",
+            f"       ditto {q(folder / 'a.txt')} {q(restore / 'a.txt')}",
+            f"       ln -s -- a.txt {q(restore / 'link')}",
+            f"       ditto {q(folder / 'sub')} {q(restore / 'sub')}",
+            f"  2. sudo tmutil removeexclusion -v {qf}",
+            f"  3. sudo diskutil unmount {qf}",
+            f"  4. sudo chflags -h nouchg {qf}",
+            f"  5. rmdir {folder} (or move it to {self.hidden} if not empty)",
+            f"  6. mv {qr} {qf}",
+            f"  7. remove the fstab line for {folder}: {rewrite}",
+            f"  8. sudo diskutil apfs deleteVolume {VOLUME_UUID}",
+            f"  9. tmutil isexcluded -X {qf}",
         ]
         lines = self.out.getvalue().splitlines()
         self.assertIn(VOLUME_UUID, lines[0])
         self.assertIn(str(folder), lines[0])
         self.assertTrue(lines[1].startswith(f"Quit anything that writes to {folder}"))
-        self.assertEqual(lines[2:14], expected_steps)
-        self.assertIn("Dry run: nothing was changed", lines[14])
-        self.assertEqual(len(lines), 15)
+        self.assertEqual(lines[2:15], expected_steps)
+        self.assertIn("Dry run: nothing was changed", lines[15])
+        self.assertEqual(len(lines), 16)
 
     def test_runs_only_the_read_only_commands(self) -> None:
         fstab_before = self.fstab.read_text(encoding="utf-8")
@@ -350,10 +369,12 @@ class ValidationTest(TeardownFixture):
     def test_a_user_made_trashes_folder_is_refused(self) -> None:
         # The copy leaves the name out and the last step deletes the volume, so a
         # folder the user made under that name would be lost with it.
+        self.as_user_made()
         (self.folder / ".Trashes").mkdir()
         (self.folder / ".Trashes" / "keep.txt").write_bytes(b"user data")
         self._refused(
-            str(self.folder / ".Trashes"), "not the macOS-managed folder of that name"
+            str(self.folder / ".Trashes"),
+            "not the macOS-managed folder of that name",
         )
 
     def test_a_trashes_that_is_a_plain_file_is_refused(self) -> None:

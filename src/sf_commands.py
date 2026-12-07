@@ -1,7 +1,8 @@
 """The follow-up commands the modes print for the operator to paste.
 
-setup ends by naming the status command to run after the next reboot, and resize,
-status and teardown name the ``--finish`` command that deletes a retired volume. Each
+setup and guard end by naming the status command to run, resize, status and teardown
+name the ``--finish`` command that deletes a retired volume, and status names the
+guard command for a mount point that has no guard. Each
 is built here, the one way: ``python3``, then this program's own file name, so the
 line pastes as the documented ``python3 apfs_tm_snapfree.py ...`` from the tool's
 folder even though the file is not executable; every word shell-quoted; and a
@@ -44,3 +45,8 @@ def status_command(path: Path, fstab: Path) -> str:
 def finish_command(path: Path, fstab: Path) -> str:
     """The run that deletes the volume a resize of *path* retired: --apply included."""
     return tool_command("resize", path, fstab, "--finish", "--apply")
+
+
+def guard_command(path: Path, fstab: Path) -> str:
+    """The run that guards *path*'s empty mount point: --apply included."""
+    return tool_command("guard", path, fstab, "--apply")
