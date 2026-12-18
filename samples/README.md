@@ -29,7 +29,8 @@ is set, so a block run in a fresh shell says what it needs instead of writing un
 
 ```bash
 : "${real:?run the commands under Make a throwaway folder first}"
-python3 apfs_tm_snapfree.py --mode status --path "$real/throwaway" --fstab samples/fstab_unconfigured > "$real/unconfigured.txt"
+cp samples/fstab_unconfigured "$real/fstab_unconfigured"
+python3 apfs_tm_snapfree.py --mode status --path "$real/throwaway" --fstab "$real/fstab_unconfigured" > "$real/unconfigured.txt"
 echo "exit $?"
 sed "s|$real|<tmp>|g" "$real/unconfigured.txt" | diff - samples/expected_unconfigured.txt && echo "matches"
 ```

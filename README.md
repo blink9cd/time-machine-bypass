@@ -13,6 +13,20 @@ would undo what was done, and none of them is ever run for you.
 
 Worked, read-only runs are in [`samples/`](samples/README.md).
 
+![APFS TM Snapfree status output showing all checks ok](docs/snapfree.webp)
+
+## Quick start
+
+```bash
+git clone <repository-url> apfs-tm-snapfree
+cd apfs-tm-snapfree || exit
+# Dry run: prints the exact commands it would run without changing anything
+python3 apfs_tm_snapfree.py --mode setup --path ~/worktrees --name Worktrees --quota 20g
+```
+
+Add `--apply` once the printed dry run looks right. To try a read-only check without
+touching `/etc/fstab`, see [`samples/`](samples/README.md).
+
 ## Why this exists
 
 A Time Machine exclusion only keeps a folder out of the backup. The hourly local snapshot is
@@ -46,7 +60,7 @@ no `git worktree repair`.
   (`xcode-select --install` if `python3` asks for them). Nothing else to install, and
   `dependencies` in `pyproject.toml` is empty.
 - An administrator account, for `sudo`. Run the tool as yourself, never as root.
-- Full Disk Access for your terminal app, which an applied setup, resize or teardown checks
+- Full Disk Access for your terminal app, which an applied setup, resize, or teardown checks
   for before its first step; see
   [What to know before `--apply`](#what-to-know-before---apply).
 
@@ -58,7 +72,7 @@ Every command below is run from the repository root.
 | --- | --- | --- | --- |
 | `--mode` | all | required | `setup`, `status`, `resize`, `teardown`, or `guard` |
 | `--path` | all | required | the folder, resolved through symlinks before use, since the fstab and the mount see the real path |
-| `--quota` | setup, resize | required there | size ceiling: a whole number and `k`, `m`, `g` or `t`, powers of 1000 as diskutil reads them (`40g` is 40,000,000,000 bytes) |
+| `--quota` | setup, resize | required there | size ceiling: a whole number and `k`, `m`, `g`, or `t`, powers of 1000 as diskutil reads them (`40g` is 40,000,000,000 bytes) |
 | `--name` | setup | `snapfree-` and the folder's name | the new volume's name |
 | `--fstab` | all | `/etc/fstab` | the fstab read and, with `--apply`, rewritten |
 | `--warn-percent` | status | `90` | use of the quota at or above this whole percentage, 1 to 100, is "needs attention" |
@@ -107,7 +121,7 @@ When check 2 fails, checks 4 to 8 print WARN `skipped (not mounted)`: they would
 parent volume and describe the wrong thing. A host command that fails during a check becomes
 that check's FAIL line, so the other checks still report.
 
-**How every mode reads a volume.** `diskutil info` takes a device, a volume UUID or a mount
+**How every mode reads a volume.** `diskutil info` takes a device, a volume UUID, or a mount
 point, and refuses any other folder with "Could not find disk". So a path is never handed to
 it: the device of the volume holding the path comes first, from the system's BSD stat
 (`/usr/bin/stat -L -f %Sd`, which prints a name such as `disk3s5`; a GNU stat earlier on `PATH`
@@ -169,7 +183,7 @@ and the fstab is written only once the volume has been proven to mount.
 11. Add `UUID=<uuid> <escaped P> apfs rw,nobrowse` to the fstab (the rewrite is below), and
     read it back. `nobrowse` keeps the volume off the desktop and out of the Finder sidebar.
 12. `ditto <aside>/ P/` as you, so every file keeps your ownership. Confirmed by comparing a
-    manifest of both sides (every path, its kind, file sizes and link targets); the entries the
+    manifest of both sides (every path, its kind, file sizes, and link targets); the entries the
     new volume holds for itself (macOS's `.fseventsd`, and the marker) are left out unless the
     aside holds one of that name, so an empty marker your folder already held is copied as it
     is.
@@ -189,7 +203,7 @@ still occupies its space on the parent volume.
 **The fstab rewrite, shared by every mode.** The new text goes to a temporary file only you
 can read; then `sudo install -m 0644 -o root -g wheel -- <fstab> <fstab>.apfs_tm_snapfree.bak`
 (skipped when there is no fstab yet),
-`sudo install -m 0644 -o root -g wheel -- <temp> <fstab>.apfs_tm_snapfree.new` and `sudo mv -f
+`sudo install -m 0644 -o root -g wheel -- <temp> <fstab>.apfs_tm_snapfree.new`, and `sudo mv -f
 --` that onto the fstab. The staged copy sits beside the fstab, so the final rename is atomic.
 The text is read again when the step runs, not when the plan is built, so an edit made in
 between is kept. A dry run shows the temporary file as `<temp>`.
@@ -240,7 +254,7 @@ deletes), and, when FileVault is on for P's parent, that the new volume will not
     `ln -s -- <target> <temp>/<entry>` instead, because ditto follows a symlink named as its
     source. The entries are listed when the step prints and when it runs. Confirmed by
     comparing a manifest of both sides, without those entries: every relative path, its kind
-    (folder, file, symlink, other), each file's size and each link's target. A mismatch says
+    (folder, file, symlink, other), each file's size, and each link's target. A mismatch says
     the copy at `<temp>` does not match P, names the first entry missing from each side, and
     says to quit whatever writes to P and resize again.
 12. `sudo diskutil unmount <temp>`, confirmed by `st_dev`. A busy volume is waited out (below).
@@ -250,7 +264,7 @@ deletes), and, when FileVault is on for P's parent, that the new volume will not
     nothing written after the copy is stranded on the old volume, which `--finish` deletes:
     a difference stops the run there, before the unmount, saying that P no longer matches
     what was copied to the new volume, that something wrote to P after the copy, naming the
-    difference, and saying to quit it, run the recovery commands printed below and resize
+    difference, and saying to quit it, run the recovery commands printed below, and resize
     again. A busy volume is waited out, as in step 12.
 15. `sudo diskutil mount -mountOptions nobrowse -mountPoint P <new-uuid>`, confirmed by the
     UUID at P.
@@ -314,7 +328,7 @@ apart: the plain folder teardown leaves has none.
    compared with the copy once more, so nothing written after the copy is hidden by the unmount
    and deleted with the volume: a difference stops the run there, before the unmount, saying
    that something wrote to P after the copy, naming the difference, and saying to quit it, run
-   the recovery commands printed below and teardown again. A busy volume is waited out
+   the recovery commands printed below, and teardown again. A busy volume is waited out
    (below); one still busy after that means something has P open,
    and the error names it where diskutil does, and says that `lsof +D P` lists what.
 4. `sudo chflags -h nouchg P`: the unmount uncovers the folder the volume was mounted over, and
@@ -416,14 +430,14 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
 ## What to know before `--apply`
 
 - **Quit whatever writes to the folder first**, in every mode. Every mode confirms its copy by
-  comparing a manifest of both sides (paths, kinds, file sizes, link targets), and teardown
-  compares again just before it unmounts. So a write that adds, removes, renames, or resizes
+  comparing a manifest of both sides (paths, kinds, file sizes, link targets), and resize and
+  teardown compare again just before they unmount. So a write that adds, removes, renames, or resizes
   something fails the check. A write that rewrites a file in place at the same size is not
   caught, since neither file contents nor modification times are compared, and a write that
   lands after the copy lands on the side that is about to be retired.
 - **Snapshots already taken still pin data until they expire.** Setup stops new snapshots
   covering the folder, but the ones already taken still hold everything the folder held when
-  they were taken, and the aside copy, a retired volume and a torn-down volume's data the same
+  they were taken, and the aside copy, a retired volume, and a torn-down volume's data the same
   way. So "the space did not come back today" is expected; it returns as those snapshots age
   out, normally about a day after a backup completes (`tmutil listlocalsnapshots /`).
 - **The new volume is not encrypted**, even with FileVault on: a volume mounted at boot cannot
@@ -434,7 +448,7 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
   teardown's `removeexclusion -v` (step 2) is taken to need it too, as does reading Time
   Machine's list of excluded volumes, under `sudo`, which confirms those steps and is
   `resize --finish`'s step 3. The refusal would come only after the earlier steps had run, so
-  setup, resize, `resize --finish` and teardown check first, after validation (guard runs
+  setup, resize, `resize --finish`, and teardown check first, after validation (guard runs
   none of those steps and makes no check): they read one byte of
   `/Library/Preferences/com.apple.TimeMachine.plist` as you. Its mode lets anyone read it,
   but macOS refuses the read ("Operation not permitted") without the grant.
@@ -452,7 +466,7 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
   `/Library/Preferences/com.apple.TimeMachine.plist`, read with `sudo /usr/bin/plutil -extract
   ExcludedVolumeUUIDs xml1 -o - <that file>` and compared ignoring case. No key, or no file,
   reads as an empty list; any other failure fails the step. tmutil's change can reach the file
-  late, so a read that does not yet show it is retried after waits of 0.5, 1, 2, 4 and 8
+  late, so a read that does not yet show it is retried after waits of 0.5, 1, 2, 4, and 8
   seconds, stopping at the first read that does; the step fails only after the last. The tool
   only ever reads the file. That list also showed, live on macOS 27, that `tmutil
   addexclusion -v` on a `nobrowse` mount exits 0 and adds nothing to it, so setup and resize
@@ -488,7 +502,7 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
   does, naming the process diskutil named, and says to wait for it to let go or quit it before
   running the printed recovery. `diskutil unmount force` is never run for you.
 - **The volume's own entries.** A mounted volume's root holds `.fseventsd`, `.Spotlight-V100`,
-  `.Trashes`, `.TemporaryItems` and `.DocumentRevisions-V100`, which macOS keeps for the volume
+  `.Trashes`, `.TemporaryItems`, and `.DocumentRevisions-V100`, which macOS keeps for the volume
   itself: root-only, and churning. Resize and teardown leave them out, at the volume root's top
   level only, when they copy and compare, as they do the Spotlight marker, and the same names
   deeper down are ordinary data.
@@ -593,6 +607,7 @@ proof is a real run on a throwaway folder, as above.
 | `tests/` | the suites, one per module, and the scripted host they share |
 | `test_apfs_tm_snapfree.py` | runs every suite under `tests/`, and checks that each one was found |
 | `stdio_utf8/` | a small library that keeps the tool's output UTF-8 whatever the locale says, with its own suite |
+| `docs/` | `snapfree.webp`, the status screenshot embedded above |
 | `samples/` | read-only runs to check by hand, with their expected output |
 
 ## License

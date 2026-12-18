@@ -2,15 +2,16 @@
   "files": {
     ".gitattributes": "sha256:2cb36a6ac2b663f9a36620b7794415df4dfc8ce4391c20fd48893019844e216c",
     ".gitignore": "sha256:d886a4717ae1eb57c07ddf0a8ddd6fa186dcd1b9e7cf5647acfb296f014b5e58",
-    "CHANGELOG.md": "sha256:abc4d8af530e3b8978fc27e65f68f6fb2c8ab2baa447746ef63a246d6a9f6bf1",
+    "CHANGELOG.md": "sha256:fa022464011b59ecfc4971986821f91ab06b1e364db3ed3f1a2e334fa71bd8b5",
     "LICENSE": "sha256:57c8ff33c9c0cfc3ef00e650a1cc910d7ee479a8bc509f6c9209a7c2a11399d6",
     "NOTICE": "sha256:327ceae4f0e5a0b8baa3c5cef657cc5bf1ed0d00964e056974dd774243224489",
-    "README.md": "sha256:5904ec2a643f29d199ed0cc285a6c19772bfd669670e3a549733437e32657780",
+    "README.md": "sha256:277c2b58bbb97a402a78869d4c1629524cb3bc200a9665cba40fce4802524bb0",
     "apfs_tm_snapfree.py": "sha256:42f17b6550d959c9fafa7b473081d409e9072779dcd4dd9c887ee13a67f5c706",
-    "pyproject.toml": "sha256:19639639618bce71ee8cbed2539663c8feea7f268afb8caf2c1096716f9d1c32",
-    "samples/README.md": "sha256:a59961356aa8e8942d5c1b04c8cf3dcd577f1ca22b6da139f8a845e69a8a6eb9",
+    "docs/snapfree.webp": "sha256:19121ef0ce07dfde27fd6b6aa3816fedb1f1f82d600ced85ee3e0825f6668d66",
+    "pyproject.toml": "sha256:9b909d94e2860165e5c7a3dca644ea43e8336a5d5f9ddf8b31ba5a075f75087a",
+    "samples/README.md": "sha256:b46780d557c22724c1bb4c224b348757f25b54f26e19d08e443a4f6cb190b9b1",
     "samples/expected_guard_unmounted.txt": "sha256:6eedd7b97ff2726c87e0133f0e2449cf8ecb2459cb35e188cb317b649de97f79",
-    "samples/expected_unconfigured.txt": "sha256:8b2e5db3b8a7229ec2349f0b592e99b90ed776f877ea9052ca0f5db21ee2ce80",
+    "samples/expected_unconfigured.txt": "sha256:93159cc898c7dbc1fa1cb952a34a53609976aa45c195d2cd7f49fce11a29fd3a",
     "samples/expected_unmounted.txt": "sha256:10aedfffcc4cd90c207c29042bd4f2d42b64cec4c814e416d5db2ca3d84cb101",
     "samples/fstab_unconfigured": "sha256:7daf7913daa6a27f44d44061e8fb5ec62ec954ff3a78b4a10a256e7d65a33cac",
     "samples/fstab_unmounted.template": "sha256:d716b90cc94922ceaadc551756df9eefe6ba01af95318584118dd7d8ea8ef534",
@@ -74,13 +75,13 @@
     "tests/test_sf_teardown.py": "sha256:6e0fcc8998566a9d187f1614381dc7e229cf441ea3a65df27214cefcde9e784d",
     "tests/test_sf_teardown_apply.py": "sha256:cdc5a9df9c9b3e1a199bcd4cc997357e623585c771bc9453f0a8cbf7d8ec0160",
     "tests/test_sf_unmount.py": "sha256:191fc0a85b705affaf23b8cad6583de35ad852a024483c309a2ee8d6dfc4b354",
-    "tests/test_sf_volume_copy.py": "sha256:9ac47baa07d7ed732c0f090482221a49d0fbfcd8b743f38f3b1e0fa5759e4e2e",
+    "tests/test_sf_volume_copy.py": "sha256:0bbfe6c7a3fa9eac141ee5bfcf82a66b93a92b53774309b70e76e43de8ad6810",
     "tests/test_sf_walk.py": "sha256:593f347e4a58a84367b6a884ebf054d37201ad4c90949d06ed45b023522e3bfc",
     "tests/test_sf_walk_checks.py": "sha256:ad6aca5fee69e8692c7e437ff72e44a1c07318818d082df454c1a97ccadee87f",
     "tests/tm_prefs.py": "sha256:b420d01b0eaa5813bd87c7185c6f9ad2a28f344b6e26a58baaebf18d8d593adf"
   },
   "name": "apfs-tm-snapfree",
   "schema": 1,
-  "source_commit": "cbf38f05a471edee5ebdf41b6d3d8acf4cb8e35d",
-  "version": "0.2.0"
+  "source_commit": "dee32749b2c6184893c7d90a0a7e7ea963a8d953",
+  "version": "0.2.1"
 }

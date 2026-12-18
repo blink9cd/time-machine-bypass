@@ -2,6 +2,12 @@
 
 Notable changes to this project, newest first.
 
+## 0.2.1 - 2026-12-17
+
+### Documentation
+
+- Added a screenshot (`docs/snapfree.webp`) and a quick-start section to `README.md`.
+
 ## 0.2.0 - 2026-12-06
 
 ### Added

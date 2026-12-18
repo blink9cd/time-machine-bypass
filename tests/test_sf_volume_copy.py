@@ -139,8 +139,11 @@ class CopyStepTest(CopyCase):
         self.assertIn("FAILED at step 1: ditto", out.getvalue())
 
     def test_a_mode_wider_than_the_umask_is_set_exactly(self) -> None:
+        # Use sticky (0o1775) rather than setgid (0o2775): POSIX chmod strips S_ISGID
+        # when the file's group differs from the caller's (for example, /tmp on macOS)
+        # or inside setgid-restricted sandboxes.
         step = sf_volume_copy.copy_step(
-            self.fake, self.root, self.dest, confirm=_never, create_mode=0o2775
+            self.fake, self.root, self.dest, confirm=_never, create_mode=0o1775
         )
         if sys.platform == "win32":
             modes: list[int] = []
@@ -153,10 +156,10 @@ class CopyStepTest(CopyCase):
 
             with mock.patch.object(os, "chmod", side_effect=spy_chmod):
                 step.action()
-            self.assertEqual(modes, [0o2775])
+            self.assertEqual(modes, [0o1775])
             return
         step.action()
-        self.assertEqual(os.stat(self.dest).st_mode & 0o7777, 0o2775)
+        self.assertEqual(os.stat(self.dest).st_mode & 0o7777, 0o1775)
 
 
 class SameDataTest(CopyCase):
