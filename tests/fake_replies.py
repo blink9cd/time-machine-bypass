@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 
-from sf_host import RunResult
+from tmb_host import RunResult
 
 #: A reply's side effect, called with the argv; it may return a whole result instead.
 Effect = Callable[[tuple[str, ...]], Optional[RunResult]]

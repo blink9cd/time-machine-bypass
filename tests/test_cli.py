@@ -17,10 +17,10 @@ from pathlib import Path
 from typing import Any, List, TextIO, Tuple
 from unittest import mock
 
-import apfs_tm_snapfree as cli
-import sf_options
-from sf_errors import EXIT_OK, EXIT_USAGE, ToolError
-from sf_host import Host
+import time_machine_bypass as cli
+import tmb_options
+from tmb_errors import EXIT_OK, EXIT_USAGE, ToolError
+from tmb_host import Host
 from tests import fake_host
 
 _ENTRY = Path(cli.__file__).resolve()
@@ -51,10 +51,10 @@ class _CliCase(unittest.TestCase):
 class ParseOptionsTest(_CliCase):
     def test_defaults(self) -> None:
         opts = cli.parse_options(self._base("status"))
-        assert isinstance(opts, sf_options.Options)
+        assert isinstance(opts, tmb_options.Options)
         self.assertEqual(
             opts,
-            sf_options.Options(
+            tmb_options.Options(
                 mode="status",
                 path=self.folder,
                 quota=None,
@@ -80,7 +80,7 @@ class ParseOptionsTest(_CliCase):
                 "--no-guard",
             ]
         )
-        assert isinstance(opts, sf_options.Options)
+        assert isinstance(opts, tmb_options.Options)
         self.assertFalse(opts.guard)
         self.assertEqual(opts.quota, 40 * 10**9)
         self.assertEqual(opts.name, "vol")
@@ -91,22 +91,22 @@ class ParseOptionsTest(_CliCase):
         link = self.tmp / "link"
         link.symlink_to(self.folder)
         opts = cli.parse_options(["--mode", "status", "--path", str(link)])
-        assert isinstance(opts, sf_options.Options)
+        assert isinstance(opts, tmb_options.Options)
         self.assertEqual(opts.path, self.folder)
 
     def test_resize_finish_and_warn_percent(self) -> None:
         opts = cli.parse_options([*self._base("resize"), "--finish"])
-        assert isinstance(opts, sf_options.Options)
+        assert isinstance(opts, tmb_options.Options)
         self.assertTrue(opts.finish)
         opts = cli.parse_options([*self._base("status"), "--warn-percent", "75"])
-        assert isinstance(opts, sf_options.Options)
+        assert isinstance(opts, tmb_options.Options)
         self.assertEqual(opts.warn_percent, 75)
 
     def test_guard_takes_apply_and_fstab(self) -> None:
         opts = cli.parse_options(
             [*self._base("guard"), "--fstab", str(self.tmp / "fstab"), "--apply"]
         )
-        assert isinstance(opts, sf_options.Options)
+        assert isinstance(opts, tmb_options.Options)
         self.assertEqual((opts.mode, opts.apply), ("guard", True))
         self.assertEqual(opts.fstab, self.tmp / "fstab")
 
@@ -209,9 +209,18 @@ class RefusalTest(_CliCase):
 class DispatchTest(_CliCase):
     def test_every_mode_has_an_entry(self) -> None:
         self.assertEqual(
-            sorted(cli.MODES), ["guard", "resize", "setup", "status", "teardown"]
+            sorted(cli.MODES),
+            [
+                "cleanup-aside",
+                "doctor",
+                "guard",
+                "resize",
+                "setup",
+                "status",
+                "teardown",
+            ],
         )
-        self.assertEqual(sorted(cli.MODES), sorted(sf_options.MODE_NAMES))
+        self.assertEqual(sorted(cli.MODES), sorted(tmb_options.MODE_NAMES))
 
     def test_guard_is_dispatched_to_its_mode(self) -> None:
         fstab = self.tmp / "fstab"
@@ -223,7 +232,7 @@ class DispatchTest(_CliCase):
     def test_the_handler_gets_the_options_host_and_stdout(self) -> None:
         seen: list[object] = []
 
-        def handler(opts: sf_options.Options, host: Host, out: TextIO) -> int:
+        def handler(opts: tmb_options.Options, host: Host, out: TextIO) -> int:
             seen.extend([opts.mode, host, out])
             out.write("handled\n")
             return 1
@@ -234,7 +243,7 @@ class DispatchTest(_CliCase):
         self.assertEqual(seen[:2], ["status", self.fake])
 
     def test_a_tool_error_from_a_mode_is_exit_2_with_its_message(self) -> None:
-        def handler(opts: sf_options.Options, host: Host, out: TextIO) -> int:
+        def handler(opts: tmb_options.Options, host: Host, out: TextIO) -> int:
             raise ToolError("diskutil exploded")
 
         with mock.patch.dict(cli.MODES, {"status": handler}):
@@ -243,7 +252,7 @@ class DispatchTest(_CliCase):
         self.assertIn("diskutil exploded", err)
 
     def test_an_os_error_from_a_mode_is_one_line_and_exit_2(self) -> None:
-        def handler(opts: sf_options.Options, host: Host, out: TextIO) -> int:
+        def handler(opts: tmb_options.Options, host: Host, out: TextIO) -> int:
             raise PermissionError(13, "Permission denied", "/a/locked")
 
         with mock.patch.dict(cli.MODES, {"status": handler}):
@@ -254,7 +263,7 @@ class DispatchTest(_CliCase):
         )
 
     def test_any_other_exception_from_a_mode_is_not_swallowed(self) -> None:
-        def handler(opts: sf_options.Options, host: Host, out: TextIO) -> int:
+        def handler(opts: tmb_options.Options, host: Host, out: TextIO) -> int:
             raise RuntimeError("a defect")
 
         with mock.patch.dict(cli.MODES, {"status": handler}):
@@ -263,7 +272,7 @@ class DispatchTest(_CliCase):
 
     def test_the_real_host_is_used_when_none_is_given(self) -> None:
         with mock.patch.object(
-            cli.sf_host, "real_host", return_value=self.fake
+            cli.tmb_host, "real_host", return_value=self.fake
         ) as made:
             with contextlib.redirect_stdout(io.StringIO()):
                 # A temporary fstab, so the status run never reads the machine's own.
@@ -281,7 +290,9 @@ class EpilogTest(unittest.TestCase):
 
     def test_apply_names_every_mode_it_applies_to(self) -> None:
         text = " ".join(cli.build_parser().format_help().split())
-        self.assertIn("setup, resize, teardown, and guard: perform the steps", text)
+        self.assertIn(
+            "setup, resize, teardown, guard, and cleanup-aside: perform the steps", text
+        )
 
 
 class HelpFormatterTest(unittest.TestCase):
@@ -311,7 +322,7 @@ class HelpFormatterTest(unittest.TestCase):
     def test_an_unset_flag_reaches_options_as_false(self) -> None:
         # The flags default to None so --help stamps nothing; Options still holds a bool.
         opts = cli.parse_options(["--mode", "status", "--path", os.curdir])
-        assert isinstance(opts, sf_options.Options)
+        assert isinstance(opts, tmb_options.Options)
         self.assertIs(opts.finish, False)
         self.assertIs(opts.apply, False)
         # The guard is on unless --no-guard says otherwise.

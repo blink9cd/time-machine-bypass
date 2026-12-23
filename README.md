@@ -1,27 +1,29 @@
-# apfs-tm-snapfree
+# time-machine-bypass
 
 Moves a folder whose contents churn (git worktrees, build output) onto its own APFS volume
 in the same container, mounted at the same path and excluded whole from Time Machine, so
-Time Machine's hourly local snapshots stop pinning the data it deletes. It also checks that
-arrangement (`status`), changes the volume's size (`resize`), undoes it (`teardown`), and
-guards the empty mount point of a volume set up without that guard (`guard`).
+Time Machine's hourly local snapshots stop pinning the data it deletes. It also runs
+read-only preflight checks (`doctor`), checks that arrangement (`status`), changes the
+volume's size (`resize`), undoes it (`teardown`), guards the empty mount point of a volume
+set up without that guard (`guard`), and removes the original folder setup set aside once it is
+proven to be on the volume (`cleanup-aside`).
 Standard library only, on the stock `python3` of a Mac (3.9) or later.
 
-Every mode is a dry run that prints its numbered steps, each as the exact command line it
+Every mode that changes something is a dry run that prints its numbered steps, each as the exact command line it
 runs; `--apply` performs them. A step that fails stops the run and prints the commands that
 would undo what was done, and none of them is ever run for you.
 
 Worked, read-only runs are in [`samples/`](samples/README.md).
 
-![APFS TM Snapfree status output showing all checks ok](docs/snapfree.webp)
+![Time Machine Bypass status output showing all checks ok](docs/time-machine-bypass.webp)
 
 ## Quick start
 
 ```bash
-git clone <repository-url> apfs-tm-snapfree
-cd apfs-tm-snapfree || exit
+git clone <repository-url> time-machine-bypass
+cd time-machine-bypass || exit
 # Dry run: prints the exact commands it would run without changing anything
-python3 apfs_tm_snapfree.py --mode setup --path ~/worktrees --name Worktrees --quota 20g
+python3 time_machine_bypass.py --mode setup --path ~/worktrees --name Worktrees --quota 20g
 ```
 
 Add `--apply` once the printed dry run looks right. To try a read-only check without
@@ -70,20 +72,52 @@ Every command below is run from the repository root.
 
 | Option | Modes | Default | Meaning |
 | --- | --- | --- | --- |
-| `--mode` | all | required | `setup`, `status`, `resize`, `teardown`, or `guard` |
-| `--path` | all | required | the folder, resolved through symlinks before use, since the fstab and the mount see the real path |
+| `--mode` | all | required | `setup`, `status`, `resize`, `teardown`, `guard`, `doctor`, or `cleanup-aside` |
+| `--path` | all except doctor | required there | the folder (optional for `doctor`), resolved through symlinks before use, since the fstab and the mount see the real path |
 | `--quota` | setup, resize | required there | size ceiling: a whole number and `k`, `m`, `g`, or `t`, powers of 1000 as diskutil reads them (`40g` is 40,000,000,000 bytes) |
-| `--name` | setup | `snapfree-` and the folder's name | the new volume's name |
+| `--name` | setup | `bypass-` and the folder's name | the new volume's name |
 | `--fstab` | all | `/etc/fstab` | the fstab read and, with `--apply`, rewritten |
 | `--warn-percent` | status | `90` | use of the quota at or above this whole percentage, 1 to 100, is "needs attention" |
 | `--finish` | resize | off | delete the volume a previous resize retired; takes no `--quota` |
 | `--no-guard` | setup | off | leave out step 3, so the empty folder the volume mounts over stays writable (below) |
-| `--apply` | setup, resize, teardown, guard | off | act instead of printing the plan |
+| `--apply` | setup, resize, teardown, guard, cleanup-aside | off | act instead of printing the plan |
 
 An option given to a mode it does not apply to is a usage error, as is `--quota` missing
-from `setup` or a plain `resize`. The tool refuses to run off macOS or as root: it runs as
+from `setup` or a plain `resize`. Except in `doctor`, which reports both, the tool refuses to run off macOS or as root: it runs as
 you and prefixes `sudo` to exactly the steps that need it, so sudo prompts on the terminal
 and ownership goes back to you without guessing at `SUDO_UID`.
+
+## Doctor: `--mode doctor [--path P]`
+
+Read-only preflight check that never runs `sudo` and never mutates the host. Verifies
+macOS platform, Python 3.9+, non-root user, `diskutil`, `tmutil`, `mdutil`, `ditto`, and `sudo` availability,
+Full Disk Access (via the Time Machine preferences read probe), and, when `--path` is
+provided, that the target folder is yours and on an APFS volume (WARN if a volume is
+already mounted there). Prints actionable fix
+instructions for any failed check and exits `0` when ready or `1` when action is needed.
+
+## Cleanup aside: `--mode cleanup-aside --path P`
+
+Removes the original folder `setup` set aside, `<name>.bypass-aside-<stamp>`, or
+`<name>.snapfree-aside-<stamp>` from a release before the rename. A dry run without `--apply`.
+
+It deletes nothing it cannot prove is on the volume. Setup writes the fstab line before it
+copies the data, so a volume that is mounted and configured may still hold only part of it,
+or none. Both the dry run and the applied run therefore compare the two folders first, and
+refuse (exit `2`) unless every entry of the aside is on the volume with the same kind, the
+same link target, and the same bytes. Files only the volume holds are your newer work and do
+not matter. Permissions, dates, and extended attributes are not compared.
+
+It also refuses, removing nothing, when:
+
+- nothing is mounted at P, the fstab has no line for P, or another volume is mounted there;
+- there is no aside, or more than one, since an earlier setup may not have finished;
+- the aside is not a plain folder you own, or something is mounted at it or inside it.
+
+A folder you have changed since setup is refused as well, naming the first difference: only
+you can say whether the older version still matters. If it does not, delete the aside
+yourself with the `rm -rf` command the refusal prints. The comparison reads every file, so a
+large folder takes a while.
 
 ## Status: `--mode status`
 
@@ -136,7 +170,8 @@ at it; the fstab has no line for it; its volume is APFS, and the container comes
 `diskutil info`'s `APFSContainerReference`, never assumed; no volume of the new name exists in
 that container; the data in P (every file and symlink, `lstat` sizes, links not followed) is
 under Q, and fits the container's free space with a 1 GB margin; the aside path
-`P.snapfree-aside-<stamp>` is free (the stamp is the UTC time, `YYYYmmddHHMMSS`); and a
+`P.bypass-aside-<stamp>` is free (the stamp is the UTC time, `YYYYmmddHHMMSS`), and no aside
+from an earlier setup is beside P, since it may hold the only copy of the data; and a
 `.metadata_never_index` at P's top, if there is one, is an empty file (anything else is
 refused, saying it is not the empty file this tool keeps there and to move it aside or rename
 it first). A refusal names its reason and exits `2`. The Full Disk Access check (below)
@@ -192,18 +227,19 @@ and the fstab is written only once the volume has been proven to mount.
 
 Every follow-up command the tool prints (that `status` command, which guard prints too,
 the `--finish` command resize, status, and teardown name, and the `guard` command status
-names) reads `python3 apfs_tm_snapfree.py --mode ...`, under the file's own name, so it
+names) reads `python3 time_machine_bypass.py --mode ...`, under the file's own name, so it
 pastes from the tool's folder; each word is shell-quoted, and a non-default `--fstab` is
 carried along. The printed `--finish` and `guard` commands include `--apply`.
 
-**Setup keeps your original.** The aside copy stays where step 2 put it; the tool never
-deletes it. Check the copy, then run the printed `rm -rf` yourself. Until then the aside
+**Setup keeps your original.** The aside copy stays where step 2 put it, and setup never
+deletes it. Check the copy, then run the printed `rm -rf` yourself, or `--mode
+cleanup-aside`, which compares the two first. Until then the aside
 still occupies its space on the parent volume.
 
 **The fstab rewrite, shared by every mode.** The new text goes to a temporary file only you
-can read; then `sudo install -m 0644 -o root -g wheel -- <fstab> <fstab>.apfs_tm_snapfree.bak`
+can read; then `sudo install -m 0644 -o root -g wheel -- <fstab> <fstab>.time_machine_bypass.bak`
 (skipped when there is no fstab yet),
-`sudo install -m 0644 -o root -g wheel -- <temp> <fstab>.apfs_tm_snapfree.new`, and `sudo mv -f
+`sudo install -m 0644 -o root -g wheel -- <temp> <fstab>.time_machine_bypass.new`, and `sudo mv -f
 --` that onto the fstab. The staged copy sits beside the fstab, so the final rename is atomic.
 The text is read again when the step runs, not when the plan is built, so an edit made in
 between is kept. A dry run shows the temporary file as `<temp>`.
@@ -233,7 +269,7 @@ deletes), and, when FileVault is on for P's parent, that the new volume will not
 1. `sudo diskutil apfs addVolume <container> APFS <stem>-<stamp> -quota <Q2> -nomount`. The
    stem is the old volume's name with any `-<stamp>` a previous resize gave it dropped, so
    names do not grow. Confirmed, and its UUID recorded.
-2. `mkdir <parent>/.<name>.snapfree-resize-<stamp>`, the hidden temporary mount point.
+2. `mkdir <parent>/.<name>.bypass-resize-<stamp>`, the hidden temporary mount point.
 3. `sudo diskutil mount -mountPoint <temp> <new-uuid>`: visible, as setup's step 4 is, so
    that step 7's exclusion takes. Confirmed by the UUID there.
 4. `sudo diskutil enableOwnership <temp>`, only if the new volume ignores ownership.
@@ -269,7 +305,7 @@ deletes), and, when FileVault is on for P's parent, that the new volume will not
 15. `sudo diskutil mount -mountOptions nobrowse -mountPoint P <new-uuid>`, confirmed by the
     UUID at P.
 16. In the fstab, swap the line's UUID to the new volume and add the marker
-    `# apfs_tm_snapfree: retired UUID=<old> for <escaped P>`; read back.
+    `# time_machine_bypass: retired UUID=<old> for <escaped P>`; read back.
 17. Print that the old volume is kept, its data intact, until `--finish`, and the `--finish`
     command to run once the new one is checked.
 
@@ -314,7 +350,7 @@ and Spotlight then treats P as the parent volume says. That holds for an empty
 `.metadata_never_index` your folder held before setup as well, since the two cannot be told
 apart: the plain folder teardown leaves has none.
 
-1. `mkdir -m <mode> <parent>/.<name>.snapfree-restore-<stamp>` on the parent volume, then copy
+1. `mkdir -m <mode> <parent>/.<name>.bypass-restore-<stamp>` on the parent volume, then copy
    each top-level entry into it as resize's step 11 does; confirmed by the same manifest
    comparison.
 2. `sudo tmutil removeexclusion -v P`, confirmed by Time Machine's list of excluded volumes
@@ -336,7 +372,7 @@ apart: the plain folder teardown leaves has none.
    reading the flag back. On a folder that was never guarded it changes nothing, and it then
    prints no recovery; otherwise the recovery is `sudo chflags -h uchg P`.
 5. The uncovered folder, empty, is removed; holding anything (written while the volume was not
-   mounted), it is moved to `P.snapfree-hidden-<stamp>` and the run says so. It is never
+   mounted), it is moved to `P.bypass-hidden-<stamp>` and the run says so. It is never
    deleted.
 6. `mv <restore> P`, confirmed to be a plain folder with nothing mounted on it.
 7. Remove the fstab line, and read the fstab back without it.
@@ -403,9 +439,9 @@ is mounted at P, so `mount point guard` reads ok whenever the volume is next not
 
 | Code | Meaning |
 | --- | --- |
-| `0` | `status`: every check is ok. Every other mode: every step was printed (dry run) or completed (`--apply`) |
-| `1` | `status`: any check is WARN or FAIL, a host command failing during a check included. Every other mode: a step failed under `--apply`; its recovery commands are printed and none is run |
-| `2` | a usage error; a run refused before any check or step (off macOS, as root, a validation that failed, a host command or read failing while validating, an `--apply` run without Full Disk Access); and for `status`, a folder the fstab does not configure |
+| `0` | `status`: every check is ok; `doctor`: no check failed. Every other mode: every step was printed (dry run) or completed (`--apply`) |
+| `1` | `status`: any check is WARN or FAIL, a host command failing during a check included; `doctor`: any check is FAIL, off macOS and as root included. Every other mode: a step failed under `--apply`; its recovery commands are printed and none is run |
+| `2` | a usage error; a run refused before any check or step (off macOS or as root, except `doctor`, a validation that failed, a host command or read failing while validating, an `--apply` run without Full Disk Access); and for `status`, a folder the fstab does not configure |
 
 ## Recovery is printed, never run
 
@@ -414,7 +450,7 @@ completed step, most recent first. If the failed step's own command ran but its 
 not see the result (a volume the confirm could not find, say), that step's undo prints first,
 marked `# step N's command ran`, because the command may have changed something. Typical
 lines are `sudo diskutil unmount P`, `sudo chflags -h nouchg P`, `rmdir P && mv <aside> P`,
-`sudo diskutil apfs deleteVolume <uuid>`, and `sudo cp -- <fstab>.apfs_tm_snapfree.bak <fstab>`,
+`sudo diskutil apfs deleteVolume <uuid>`, and `sudo cp -- <fstab>.time_machine_bypass.bak <fstab>`,
 each with the real UUIDs and paths learned by then. None is run automatically: a
 half-finished state is better judged by a person than by an undo that guesses at it.
 
@@ -530,15 +566,15 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
 ## Trying it on a throwaway folder
 
 A first run is best made on a folder you can lose. It changes the real `/etc/fstab` (the
-previous one is kept as `/etc/fstab.apfs_tm_snapfree.bak`) and makes a small volume, then
+previous one is kept as `/etc/fstab.time_machine_bypass.bak`) and makes a small volume, then
 resizes it, and the teardown at the end undoes both.
 
 ```bash
-mkdir "$HOME/snapfree-trial"
-printf 'hello\n' > "$HOME/snapfree-trial/note.txt"
-python3 apfs_tm_snapfree.py --mode setup --path "$HOME/snapfree-trial" --quota 2g
-python3 apfs_tm_snapfree.py --mode setup --path "$HOME/snapfree-trial" --quota 2g --apply
-python3 apfs_tm_snapfree.py --mode status --path "$HOME/snapfree-trial"
+mkdir "$HOME/bypass-trial"
+printf 'hello\n' > "$HOME/bypass-trial/note.txt"
+python3 time_machine_bypass.py --mode setup --path "$HOME/bypass-trial" --quota 2g
+python3 time_machine_bypass.py --mode setup --path "$HOME/bypass-trial" --quota 2g --apply
+python3 time_machine_bypass.py --mode status --path "$HOME/bypass-trial"
 ```
 
 The first `setup` prints its thirteen steps and changes nothing; the second performs them,
@@ -549,12 +585,12 @@ Then give the volume a larger quota, check that the data came across, and delete
 volume the resize keeps:
 
 ```bash
-python3 apfs_tm_snapfree.py --mode resize --path "$HOME/snapfree-trial" --quota 3g
-python3 apfs_tm_snapfree.py --mode resize --path "$HOME/snapfree-trial" --quota 3g --apply
-python3 apfs_tm_snapfree.py --mode status --path "$HOME/snapfree-trial"
-cat "$HOME/snapfree-trial/note.txt"
-python3 apfs_tm_snapfree.py --mode resize --path "$HOME/snapfree-trial" --finish --apply
-python3 apfs_tm_snapfree.py --mode status --path "$HOME/snapfree-trial"
+python3 time_machine_bypass.py --mode resize --path "$HOME/bypass-trial" --quota 3g
+python3 time_machine_bypass.py --mode resize --path "$HOME/bypass-trial" --quota 3g --apply
+python3 time_machine_bypass.py --mode status --path "$HOME/bypass-trial"
+cat "$HOME/bypass-trial/note.txt"
+python3 time_machine_bypass.py --mode resize --path "$HOME/bypass-trial" --finish --apply
+python3 time_machine_bypass.py --mode status --path "$HOME/bypass-trial"
 ```
 
 The first `resize` prints its seventeen steps and changes nothing; the second performs them
@@ -570,10 +606,10 @@ you next restart: the old volume has no fstab line, so a restart may mount it un
 Then undo it all:
 
 ```bash
-python3 apfs_tm_snapfree.py --mode teardown --path "$HOME/snapfree-trial" --apply
+python3 time_machine_bypass.py --mode teardown --path "$HOME/bypass-trial" --apply
 ```
 
-Setup printed the `rm -rf` command for the aside copy, `snapfree-trial.snapfree-aside-<stamp>`
+Setup printed the `rm -rf` command for the aside copy, `bypass-trial.bypass-aside-<stamp>`
 beside the folder; run it once you are satisfied, then delete the trial folder.
 
 ## Running the tests
@@ -590,7 +626,7 @@ The first runs the tool's suites. `discover` walks only folders that are Python 
 `stdio_utf8/` is not one, so the library's suite runs from its own entry point, the second
 command.
 
-Every host command goes through one seam, `sf_host.Host`, and so do the Full Disk Access
+Every host command goes through one seam, `tmb_host.Host`, and so do the Full Disk Access
 probe, the environment it names the app from, and the waits between unmount retries. The
 suites replace it with a scripted fake (`tests/fake_host.py`), so no test reaches a disk, a
 volume, a system setting, or `sudo`. The one live test class runs the entry point as a child
@@ -602,12 +638,12 @@ proof is a real run on a throwaway folder, as above.
 
 | Path | What it holds |
 | --- | --- |
-| `apfs_tm_snapfree.py` | the entry point: options, the mode table, exit codes |
-| `src/` | one module per concern, each named `sf_*`: the host seam, the fstab, the macOS readers, the plan runner, and one module per mode |
+| `time_machine_bypass.py` | the entry point: options, the mode table, exit codes |
+| `src/` | one module per concern, each named `tmb_*`: the host seam, the fstab, the macOS readers, the plan runner, and one module per mode |
 | `tests/` | the suites, one per module, and the scripted host they share |
-| `test_apfs_tm_snapfree.py` | runs every suite under `tests/`, and checks that each one was found |
+| `test_time_machine_bypass.py` | runs every suite under `tests/`, and checks that each one was found |
 | `stdio_utf8/` | a small library that keeps the tool's output UTF-8 whatever the locale says, with its own suite |
-| `docs/` | `snapfree.webp`, the status screenshot embedded above |
+| `docs/` | `time-machine-bypass.webp`, the status screenshot embedded above |
 | `samples/` | read-only runs to check by hand, with their expected output |
 
 ## License

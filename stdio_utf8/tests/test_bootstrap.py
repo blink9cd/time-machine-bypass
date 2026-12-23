@@ -34,7 +34,7 @@ _LIBRARY = "stdio_utf8"
 #: the arguments that run it to a clean exit. The entry point is the one shipped tool
 #: that imports this library, and `--help` makes it import all it needs, then exit 0.
 _BOOTSTRAPPED: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("apfs_tm_snapfree.py", ("--help",)),
+    ("time_machine_bypass.py", ("--help",)),
 )
 
 

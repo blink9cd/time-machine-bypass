@@ -19,7 +19,7 @@ diskutil, tmutil, mdutil, sudo, ditto or a real fstab. What it scripts, and how:
   the timeout each was given.
 * **Mounts.** ``device_of`` reports a folder's real ``st_dev`` unless ``mount(path)``
   gave it a fresh fake device; ``unmount(path)`` takes that away again. That is all
-  ``sf_fstab.is_mount_point`` needs to see a mount come and go.
+  ``tmb_fstab.is_mount_point`` needs to see a mount come and go.
 * **Volume identity.** As on macOS, ``diskutil info`` refuses a path that is not a
   mount point: an argument starting with ``/`` that no ``mount(path)`` made a mount
   point fails with "Could not find disk", whatever replies are registered, so code
@@ -41,7 +41,7 @@ diskutil, tmutil, mdutil, sudo, ditto or a real fstab. What it scripts, and how:
   folder; ``write_temp`` writes into that folder and records the path in ``temps``.
   ``emulate_file_commands()`` makes ``sudo cp``, ``sudo install`` and ``sudo mv -f``
   actually copy and rename there, refusing any path outside it, so
-  ``sf_fstab.replace_fstab`` really rewrites a test's fstab.
+  ``tmb_fstab.replace_fstab`` really rewrites a test's fstab.
 * **Plists.** ``info_plist``, ``volume_entry``, ``container_entry``,
   ``apfs_list_plist`` and ``isexcluded_plist`` build replies with the real key names
   from obvious fakes, and the ``respond_*`` methods register them for the right argv.
@@ -70,8 +70,8 @@ import stat
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-import sf_macos
-from sf_host import RunResult
+import tmb_macos
+from tmb_host import RunResult
 from tests.fake_replies import Effect as Effect
 from tests.fake_replies import ScriptedReplies
 from tests.fake_replies import UnscriptedCommand as UnscriptedCommand
@@ -112,6 +112,8 @@ class FakeHost(ScriptedReplies):
         super().__init__()
         self.temp_dir = Path(os.path.realpath(temp_dir))
         self.platform = platform
+        self.python_version: tuple[int, int, int] = (3, 9, 6)
+        self.binaries: set[str] = {"diskutil", "tmutil", "mdutil", "ditto", "sudo"}
         self._uid = uid
         self._gid = gid
         self._stamp = stamp
@@ -226,6 +228,12 @@ class FakeHost(ScriptedReplies):
         """The configured group ID."""
         return self._gid
 
+    def which(self, name: str) -> Optional[str]:
+        """Return a fake binary path if *name* is in ``self.binaries``."""
+        if name in self.binaries:
+            return f"/usr/sbin/{name}"
+        return None
+
     def now(self) -> str:
         """The configured stamp."""
         return self._stamp
@@ -312,14 +320,14 @@ class FakeHost(ScriptedReplies):
         """Answer ``stat -L -f %Sd <path>`` with *device*, or ``device_name(path)``."""
         name = self.device_name(path) if device is None else device
         self.respond(
-            sf_macos.device_argv(path), stdout=f"{name}\n".encode("utf-8"), once=once
+            tmb_macos.device_argv(path), stdout=f"{name}\n".encode("utf-8"), once=once
         )
 
     def volume_reads(self, path: Path) -> list[tuple[str, ...]]:
-        """The two calls ``sf_macos.volume_info`` makes for *path*: stat, then diskutil."""
+        """The two calls ``tmb_macos.volume_info`` makes for *path*: stat, then diskutil."""
         return [
-            tuple(sf_macos.device_argv(path)),
-            tuple(sf_macos.info_argv(self.device_name(path))),
+            tuple(tmb_macos.device_argv(path)),
+            tuple(tmb_macos.info_argv(self.device_name(path))),
         ]
 
     def device_effect(self, argv: tuple[str, ...]) -> RunResult:
@@ -347,7 +355,7 @@ class FakeHost(ScriptedReplies):
     ) -> None:
         """Answer ``diskutil info -plist <identifier>`` (a device or a volume UUID)."""
         self.respond(
-            sf_macos.info_argv(identifier), stdout=info_plist(**fields), once=once
+            tmb_macos.info_argv(identifier), stdout=info_plist(**fields), once=once
         )
 
     def respond_apfs_list(
@@ -355,7 +363,9 @@ class FakeHost(ScriptedReplies):
     ) -> None:
         """Answer ``diskutil apfs list -plist`` with these containers."""
         self.respond(
-            list(sf_macos.APFS_LIST_ARGV), stdout=apfs_list_plist(containers), once=once
+            list(tmb_macos.APFS_LIST_ARGV),
+            stdout=apfs_list_plist(containers),
+            once=once,
         )
 
     def respond_isexcluded(
@@ -363,7 +373,7 @@ class FakeHost(ScriptedReplies):
     ) -> None:
         """Answer ``tmutil isexcluded -X <path>``."""
         self.respond(
-            sf_macos.isexcluded_argv(path),
+            tmb_macos.isexcluded_argv(path),
             stdout=isexcluded_plist(path, excluded=excluded),
             once=once,
         )
@@ -371,7 +381,7 @@ class FakeHost(ScriptedReplies):
     def respond_mdutil(self, path: Path, text: str, *, once: bool = False) -> None:
         """Answer ``mdutil -s <path>`` with *text*."""
         self.respond(
-            sf_macos.mdutil_status_argv(path), stdout=text.encode("utf-8"), once=once
+            tmb_macos.mdutil_status_argv(path), stdout=text.encode("utf-8"), once=once
         )
 
 
@@ -463,7 +473,7 @@ def root_owned_lstat(path: str) -> os.stat_result:
     """``os.lstat(path)``, except that the entry reads as owned by root.
 
     The suites never run as root, so they cannot make a root-owned folder; handed to
-    ``sf_walk.check_private_entries`` this makes a folder the test created read as the
+    ``tmb_walk.check_private_entries`` this makes a folder the test created read as the
     one macOS would have made.
     """
     fields = list(os.lstat(path))
@@ -475,7 +485,7 @@ def user_owned_lstat(path: str) -> os.stat_result:
     """``os.lstat(path)``, except that the entry reads as owned by a non-root user.
 
     Windows reports ``st_uid == 0`` for every file, matching ``ROOT_UID``; handed to
-    ``sf_walk.check_private_entries`` this makes a folder the test created read as
+    ``tmb_walk.check_private_entries`` this makes a folder the test created read as
     user-owned on every platform.
     """
     fields = list(os.lstat(path))

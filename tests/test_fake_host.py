@@ -11,8 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import sf_host
-import sf_macos
+import tmb_host
+import tmb_macos
 from tests import fake_host, tm_prefs
 
 
@@ -34,7 +34,7 @@ class MatchingTest(_FakeCase):
     def test_exact_reply_carries_every_field_and_the_call_is_logged(self) -> None:
         self.fake.respond(["a", "b"], returncode=3, stdout=b"o", stderr=b"e")
         result = self.fake.run(["a", "b"], 4.0)
-        self.assertEqual(result, sf_host.RunResult(("a", "b"), 3, b"o", b"e"))
+        self.assertEqual(result, tmb_host.RunResult(("a", "b"), 3, b"o", b"e"))
         self.assertEqual(self.fake.calls, [("a", "b")])
         self.assertEqual(self.fake.timeouts, [4.0])
 
@@ -75,7 +75,7 @@ class MatchingTest(_FakeCase):
         self.assertEqual(self.fake.run(["a"], 1.0).stdout, b"static")
         self.assertEqual(seen, [("a",)])
         self.fake.respond(
-            ["b"], effect=lambda argv: sf_host.RunResult(argv, 5, b"dyn", b"")
+            ["b"], effect=lambda argv: tmb_host.RunResult(argv, 5, b"dyn", b"")
         )
         self.assertEqual(self.fake.run(["b"], 1.0).returncode, 5)
 
@@ -333,7 +333,7 @@ class ExcludedListTest(_FakeCase):
         self.fake.run([*argv, str(self.where), fake_host.FAKE_UUID_2], 1.0)
 
     def listed(self) -> list:
-        result = self.fake.run(list(sf_macos.EXCLUDED_UUIDS_ARGV), 1.0)
+        result = self.fake.run(list(tmb_macos.EXCLUDED_UUIDS_ARGV), 1.0)
         return plistlib.loads(result.stdout)
 
     def test_a_visible_mount_is_listed(self) -> None:

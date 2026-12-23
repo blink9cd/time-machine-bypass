@@ -2,7 +2,7 @@
 
 Hand-verification runs, each read-only on any Mac: no run here changes a disk, a volume,
 the real `/etc/fstab` or any setting. Every command is run from the project folder (the
-folder holding `apfs_tm_snapfree.py`) and works with the stock `python3`.
+folder holding `time_machine_bypass.py`) and works with the stock `python3`.
 
 | File | What it is |
 | --- | --- |
@@ -15,7 +15,7 @@ folder holding `apfs_tm_snapfree.py`) and works with the stock `python3`.
 ## Make a throwaway folder
 
 ```bash
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/apfs_tm_snapfree.XXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/time_machine_bypass.XXXXXX")"
 real="$(cd "$tmp" && pwd -P)"
 mkdir "$real/throwaway"
 ```
@@ -30,7 +30,7 @@ is set, so a block run in a fresh shell says what it needs instead of writing un
 ```bash
 : "${real:?run the commands under Make a throwaway folder first}"
 cp samples/fstab_unconfigured "$real/fstab_unconfigured"
-python3 apfs_tm_snapfree.py --mode status --path "$real/throwaway" --fstab "$real/fstab_unconfigured" > "$real/unconfigured.txt"
+python3 time_machine_bypass.py --mode status --path "$real/throwaway" --fstab "$real/fstab_unconfigured" > "$real/unconfigured.txt"
 echo "exit $?"
 sed "s|$real|<tmp>|g" "$real/unconfigured.txt" | diff - samples/expected_unconfigured.txt && echo "matches"
 ```
@@ -43,7 +43,7 @@ its first check as "not configured" and stops there. It reads only the stand-in 
 ```bash
 : "${real:?run the commands under Make a throwaway folder first}"
 sed "s|<tmp>|$real|" samples/fstab_unmounted.template > "$real/fstab"
-python3 apfs_tm_snapfree.py --mode status --path "$real/throwaway" --fstab "$real/fstab" > "$real/unmounted.txt"
+python3 time_machine_bypass.py --mode status --path "$real/throwaway" --fstab "$real/fstab" > "$real/unmounted.txt"
 echo "exit $?"
 sed "s|$real|<tmp>|g" "$real/unmounted.txt" | diff - samples/expected_unmounted.txt && echo "matches"
 ```
@@ -62,7 +62,7 @@ otherwise be refused by:
 ```bash
 : "${real:?run the commands under Make a throwaway folder first}"
 chflags uchg "$real/throwaway"
-python3 apfs_tm_snapfree.py --mode status --path "$real/throwaway" --fstab "$real/fstab" | grep "mount point guard"
+python3 time_machine_bypass.py --mode status --path "$real/throwaway" --fstab "$real/fstab" | grep "mount point guard"
 chflags nouchg "$real/throwaway"
 ```
 
@@ -79,7 +79,7 @@ for name in diskutil tmutil mdutil sudo ditto; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/calls.log"\nexit 1\n' "$name" "$real" > "$real/bin/$name"
   chmod +x "$real/bin/$name"
 done
-PATH="$real/bin:$PATH" python3 apfs_tm_snapfree.py --mode status --path "$real/throwaway" --fstab "$real/fstab"
+PATH="$real/bin:$PATH" python3 time_machine_bypass.py --mode status --path "$real/throwaway" --fstab "$real/fstab"
 ls "$real/calls.log"
 ```
 
@@ -89,7 +89,7 @@ Expected: the same nine lines, then `ls` saying `calls.log` does not exist.
 
 ```bash
 : "${real:?run the commands under Make a throwaway folder first}"
-python3 apfs_tm_snapfree.py --mode guard --path "$real/throwaway" --fstab "$real/fstab" > "$real/guard.txt"
+python3 time_machine_bypass.py --mode guard --path "$real/throwaway" --fstab "$real/fstab" > "$real/guard.txt"
 echo "exit $?"
 sed "s|$real|<tmp>|g" "$real/guard.txt" | diff - samples/expected_guard_unmounted.txt && echo "matches"
 ```
@@ -103,7 +103,7 @@ exits `0`.
 ## The help text
 
 ```bash
-python3 apfs_tm_snapfree.py --help
+python3 time_machine_bypass.py --help
 ```
 
 Expected: exit `0`, the defaults `/etc/fstab` and `90` beside `--fstab` and
@@ -113,7 +113,7 @@ Expected: exit `0`, the defaults `/etc/fstab` and `90` beside `--fstab` and
 
 ```bash
 : "${real:?run the commands under Make a throwaway folder first}"
-python3 apfs_tm_snapfree.py --mode status --path "$real/throwaway" --apply
+python3 time_machine_bypass.py --mode status --path "$real/throwaway" --apply
 ```
 
 Expected: exit `2`, with `--apply does not apply to --mode status` on stderr. Nothing is read

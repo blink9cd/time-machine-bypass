@@ -3,7 +3,7 @@
 The suites answer ``sudo /usr/bin/plutil -extract ExcludedVolumeUUIDs xml1 -o - <prefs>``
 through a ``FakeHost``, so no test reads the machine's own preferences. The two failure
 texts are plutil's own wording, captured from the real tool on a scratch plist, so the
-matchers in ``sf_macos`` are tested against what plutil prints rather than against
+matchers in ``tmb_macos`` are tested against what plutil prints rather than against
 themselves.
 
 ``ExcludedList`` models how ``tmutil addexclusion -v`` changes that list, as it was seen
@@ -20,9 +20,9 @@ import plistlib
 from pathlib import Path
 from typing import Optional, Sequence
 
-import sf_macos
-from sf_fstab import is_mount_point
-from sf_host import RunResult
+import tmb_macos
+from tmb_fstab import is_mount_point
+from tmb_host import RunResult
 from tests.fake_host import FakeHost
 
 #: How every mount the tool runs begins, and the flag that names where it mounts.
@@ -50,7 +50,7 @@ def excluded_uuids_plist(uuids: Sequence[object]) -> bytes:
 
 
 #: Enough once-only replies to answer every read of one whole poll.
-EVERY_POLL_READ = len(sf_macos.EXCLUSION_POLL_WAITS) + 1
+EVERY_POLL_READ = len(tmb_macos.EXCLUSION_POLL_WAITS) + 1
 
 
 def respond_excluded_uuids(
@@ -64,7 +64,7 @@ def respond_excluded_uuids(
     """
     for _ in range(max(reads, 1)):
         fake.respond(
-            list(sf_macos.EXCLUDED_UUIDS_ARGV),
+            list(tmb_macos.EXCLUDED_UUIDS_ARGV),
             stdout=excluded_uuids_plist(uuids),
             once=once or reads > 0,
         )
@@ -105,7 +105,7 @@ class ExcludedList:
         """Start the list as *uuids*, and answer every read of it on *fake*."""
         self.fake = fake
         self.uuids = list(uuids)
-        fake.respond(list(sf_macos.EXCLUDED_UUIDS_ARGV), effect=self._read)
+        fake.respond(list(tmb_macos.EXCLUDED_UUIDS_ARGV), effect=self._read)
 
     def _read(self, argv: tuple[str, ...]) -> RunResult:
         """The list as it stands, as plutil prints it."""

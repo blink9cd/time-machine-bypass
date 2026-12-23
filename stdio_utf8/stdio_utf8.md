@@ -43,18 +43,26 @@ neither.
 
 ```python
 from stdio_utf8 import (
-    CAPTURE_ERRORS, ENCODING, ESCAPE_ERRORS, EscapingArgumentParser,
-    force_utf8_streams, print_escaped, printable, spell_unsafe,
+    CAPTURE_ERRORS,
+    ENCODING,
+    ESCAPE_ERRORS,
+    EscapingArgumentParser,
+    force_utf8_streams,
+    print_escaped,
+    printable,
+    spell_unsafe,
 )
 
-force_utf8_streams(sys.stdout, sys.stderr)   # -> the stream names actually changed
-print_escaped(f"tool: {line}", sys.stderr)    # one message line; never raises on a surrogate
-EscapingArgumentParser(prog=...)             # argparse, every message escaped
-printable(text)                               # the escape alone, for a message printed elsewhere
-spell_unsafe(text)                            # controls and bidi marks as escapes, for a terminal
-ENCODING                                      # "utf-8", both directions
-CAPTURE_ERRORS                                # "replace", child captures only
-ESCAPE_ERRORS                                 # "backslashreplace", stderr and messages
+force_utf8_streams(sys.stdout, sys.stderr)  # -> the stream names actually changed
+print_escaped(
+    f"tool: {line}", sys.stderr
+)  # one message line; never raises on a surrogate
+EscapingArgumentParser(prog=...)  # argparse, every message escaped
+printable(text)  # the escape alone, for a message printed elsewhere
+spell_unsafe(text)  # controls and bidi marks as escapes, for a terminal
+ENCODING  # "utf-8", both directions
+CAPTURE_ERRORS  # "replace", child captures only
+ESCAPE_ERRORS  # "backslashreplace", stderr and messages
 ```
 
 `force_utf8_streams` reconfigures each argument to UTF-8 and returns the names it changed. The
@@ -142,10 +150,12 @@ as a visible escape:
 
 | Characters | Printed as |
 | --- | --- |
-| C0 controls U+0000–U+001F (tab and newline among them), DEL U+007F, C1 U+0080–U+009F | `\xNN`, lowercase hex (a tab is `\x09`, never `\t`) |
-| U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069, U+2028, U+2029 | `\uXXXX`, lowercase hex |
+| C0 controls U+0000–U+001F (tab and newline among them), DEL U+007F, C1 U+0080–U+009F, soft hyphen U+00AD | `\xNN`, lowercase hex (a tab is `\x09`, never `\t`) |
+| U+061C, U+200B, U+200E, U+200F, U+202A–U+202E, U+2060–U+206F, U+2028, U+2029, U+FEFF | `\uXXXX`, lowercase hex |
+| Unicode tag characters U+E0000–U+E007F | `\UXXXXXXXX`, lowercase hex |
 
-Every other character (accents, CJK, emoji, and a lone surrogate) comes back unchanged,
+Every other character (accents, CJK, emoji, U+200C/U+200D joiners, and a lone surrogate)
+comes back unchanged,
 and a backslash is not escaped, so the result is a fixed point. The two functions therefore
 compose rather than overlap: a message quoting a name from disk on a strict stream can need
 both, `printable(spell_unsafe(text))`. The set is kept private; nothing outside the module
@@ -154,7 +164,7 @@ needs it. `tests/test_spell_unsafe.py` pins it code point by code point.
 ## How this project's entry point imports it
 
 This library sits in `stdio_utf8/`, directly under the project root, beside
-`apfs_tm_snapfree.py`. The entry point puts that folder on `sys.path` at one fixed place,
+`time_machine_bypass.py`. The entry point puts that folder on `sys.path` at one fixed place,
 derived from its own `__file__` so that moving the checkout needs no edit, and appends it, so it
 can shadow neither the project's `src/` modules nor the standard library:
 

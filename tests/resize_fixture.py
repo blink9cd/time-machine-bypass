@@ -23,11 +23,11 @@ from pathlib import Path
 from typing import Any, Optional
 from unittest import mock
 
-import sf_macos
-import sf_resize
-import sf_walk
-from sf_host import RunResult
-from sf_options import Options
+import tmb_macos
+import tmb_resize
+import tmb_walk
+from tmb_host import RunResult
+from tmb_options import Options
 from tests import fake_host, tm_prefs
 from tests.fake_host import (
     FAKE_CONTAINER,
@@ -42,8 +42,8 @@ from tests.fake_host import (
 OLD = FAKE_UUID_1
 NEW = FAKE_UUID_2
 OTHER = FAKE_UUID_3
-OLD_NAME = "snapfree-work"
-NEW_NAME = f"snapfree-work-{FAKE_STAMP}"
+OLD_NAME = "bypass-work"
+NEW_NAME = f"bypass-work-{FAKE_STAMP}"
 GB = 10**9
 #: The folder's current quota and use, and the quota the tests resize it to.
 OLD_QUOTA = 10 * GB
@@ -75,7 +75,7 @@ class ResizeCase(unittest.TestCase):
         self.tmp = Path(os.path.realpath(holder.name))
         self.parent = self.tmp / "home"
         self.path = self.parent / "work"
-        self.temp = self.parent / f".work.snapfree-resize-{FAKE_STAMP}"
+        self.temp = self.parent / f".work.bypass-resize-{FAKE_STAMP}"
         #: Where the new volume's root entries go while it is unmounted.
         self.new_store = self.tmp / "new-volume-store"
         self.fstab = self.tmp / "fstab"
@@ -142,12 +142,12 @@ class ResizeCase(unittest.TestCase):
         ``exclusions`` answers that.
         """
         self.fake.respond(
-            sf_macos.STAT_DEVICE_ARGV, prefix=True, effect=self.fake.device_effect
+            tmb_macos.STAT_DEVICE_ARGV, prefix=True, effect=self.fake.device_effect
         )
         self.fake.respond(
             ["diskutil", "info", "-plist"], prefix=True, effect=self._info
         )
-        self.fake.respond(list(sf_macos.APFS_LIST_ARGV), effect=self._apfs_list)
+        self.fake.respond(list(tmb_macos.APFS_LIST_ARGV), effect=self._apfs_list)
         self.fake.respond_isexcluded(self.temp, excluded=True)
         self.fake.respond_mdutil(self.temp, "/:\n\tIndexing disabled.\n")
 
@@ -271,18 +271,18 @@ class ResizeCase(unittest.TestCase):
         root as the owner; everything else about each entry is read for real.
         """
         checker = functools.partial(
-            sf_walk.check_private_entries, lstat=fake_host.root_owned_lstat
+            tmb_walk.check_private_entries, lstat=fake_host.root_owned_lstat
         )
-        patcher = mock.patch.object(sf_resize, "check_private_entries", checker)
+        patcher = mock.patch.object(tmb_resize, "check_private_entries", checker)
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def as_user_made(self) -> None:
         """Make validation read volume-private entries as user-owned on every OS."""
         checker = functools.partial(
-            sf_walk.check_private_entries, lstat=fake_host.user_owned_lstat
+            tmb_walk.check_private_entries, lstat=fake_host.user_owned_lstat
         )
-        patcher = mock.patch.object(sf_resize, "check_private_entries", checker)
+        patcher = mock.patch.object(tmb_resize, "check_private_entries", checker)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -361,7 +361,7 @@ class ResizeCase(unittest.TestCase):
         write_file(
             self.fstab,
             f"# local\nUUID={NEW} {self.path} apfs rw,nobrowse\n"
-            f"# apfs_tm_snapfree: retired UUID={OLD} for {self.path}\n",
+            f"# time_machine_bypass: retired UUID={OLD} for {self.path}\n",
         )
         self.volumes.append(
             fake_host.volume_entry(uuid=NEW, name=NEW_NAME, quota=NEW_QUOTA)

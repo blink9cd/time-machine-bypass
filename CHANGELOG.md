@@ -2,11 +2,37 @@
 
 Notable changes to this project, newest first.
 
+## 0.3.0 - 2026-12-23
+
+### Added
+
+- `--mode doctor`, a read-only check that this Mac is ready: macOS, Python 3.9 or later, a
+  user other than root, the main system tools it runs, Full Disk Access, and, with `--path`,
+  a folder of yours on an APFS volume.
+- `--mode cleanup-aside`, which removes the original folder that `setup` set aside, but only
+  after comparing it with the mounted volume and finding every entry there, byte for byte.
+  A dry run without `--apply`.
+
+### Changed
+
+- The project is now **Time Machine Bypass**; it was `apfs-tm-snapfree`. The command is
+  `time_machine_bypass.py`, the modules in `src/` start with `tmb_`, and GitHub forwards the
+  repository's old address.
+- New runs write the new name: a volume made without `--name` is `bypass-` and the folder's
+  name, folders set aside are `<name>.bypass-aside-<stamp>`, and the fstab backup is
+  `/etc/fstab.time_machine_bypass.bak`.
+- Nothing set up before the rename needs changing. Its volume and fstab line work as they
+  are, `--mode cleanup-aside` also removes a `<name>.snapfree-aside-<stamp>` folder, and
+  `--mode resize --finish` also reads the marker an earlier release wrote. An fstab backup
+  with the former name stays where it is.
+- `setup` refuses to start while a folder an earlier setup set aside is still beside the
+  one it was given, since that may be the only copy of the data.
+
 ## 0.2.1 - 2026-12-17
 
 ### Documentation
 
-- Added a screenshot (`docs/snapfree.webp`) and a quick-start section to `README.md`.
+- Added a screenshot (in `docs/`) and a quick-start section to `README.md`.
 
 ## 0.2.0 - 2026-12-06
 
