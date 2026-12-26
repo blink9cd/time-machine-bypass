@@ -627,7 +627,12 @@ The first runs the tool's suites. `discover` walks only folders that are Python 
 command.
 
 Every host command goes through one seam, `tmb_host.Host`, and so do the Full Disk Access
-probe, the environment it names the app from, and the waits between unmount retries. The
+probe, the environment it names the app from, and the waits between unmount retries.
+`RealHost.run` pins bare macOS system tool names (`sudo` and system tools such as
+`diskutil`, `tmutil`, `mdutil`, `ditto`, `chflags`, `chown`, `chmod`, `install`, `mv`,
+`cp`, `rm`) to canonical absolute paths (`/usr/bin/sudo`, `/usr/sbin/diskutil`, etc.)
+before spawning, preventing `PATH` hijacking while keeping printed dry-run and recovery
+commands concise. The
 suites replace it with a scripted fake (`tests/fake_host.py`), so no test reaches a disk, a
 volume, a system setting, or `sudo`. The one live test class runs the entry point as a child
 process for `--help` and for `status` against a temporary fstab with no line for the folder,

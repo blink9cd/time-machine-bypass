@@ -210,6 +210,10 @@ class ValidationTest(SetupFixture):
     def test_no_quota_is_refused(self) -> None:
         self.assertIn("--quota", self.refusal(self.options(quota=None)))
 
+    def test_an_fstab_that_is_not_utf8_is_refused(self) -> None:
+        self.fstab.write_bytes(b"\xff\xfe")
+        self.assertIn("could not read", self.refusal())
+
 
 class DryRunTest(SetupFixture):
     def test_every_step_prints_and_nothing_changes(self) -> None:

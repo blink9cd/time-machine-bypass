@@ -294,6 +294,34 @@ class ConfirmTest(ApplyFixture):
         self.fake.respond(self.argv("ditto"), effect=drop, once=True)
         self.assertIn("not in the copy: empty (folder)", self.run_failing())
 
+    def test_a_failed_mkdir_when_folder_reappeared_keeps_rmdir(self) -> None:
+        self.script_apply()
+        real_mkdir = os.mkdir
+
+        def create_then_fail(path: object, mode: int) -> None:
+            real_mkdir(path, mode)  # type: ignore[arg-type]
+            raise FileExistsError("denied")
+
+        with mock.patch.object(os, "mkdir", side_effect=create_then_fail):
+            out = self.run_failing()
+        undo = f"rmdir {q(self.folder)} && mv {q(self.aside)} {q(self.folder)}"
+        self.assertIn(f"to put it back: {undo}", out)
+        self.assertTrue(self.folder.is_dir())
+        self.assertTrue((self.aside / "a.txt").is_file())
+
+    def test_corrupt_fstab_mid_plan_fails_with_recovery_not_traceback(self) -> None:
+        self.script_apply()
+
+        def corrupt() -> None:
+            self.fstab.write_bytes(b"\xff\xfe")
+
+        self.exclude_then(corrupt)
+        out = self.run_failing()
+        self.assertIn("FAILED at step 11:", out)
+        self.assertIn("could not read", out)
+        self.assertIn("Recovery, most recent first:", out)
+        self.assertIn(f"sudo diskutil apfs deleteVolume {FAKE_UUID_2}", out)
+
 
 if __name__ == "__main__":  # pragma: no cover - direct run of this suite
     import unittest

@@ -136,7 +136,11 @@ def _require_copied(aside: Path, path: Path, entries: Manifest) -> None:
 
 
 def _remove_step(
-    opts: Options, host: Host, aside: Path, identity: tuple[int, int]
+    opts: Options,
+    host: Host,
+    aside: Path,
+    identity: tuple[int, int],
+    entries: Manifest,
 ) -> Step:
     """The step removing *aside*, still the folder checked, and confirming it is gone."""
 
@@ -145,6 +149,13 @@ def _remove_step(
         _require_volume(opts, host)
         if _aside_identity(aside, host) != identity:
             raise ToolError(f"{aside} changed since it was checked: not removed")
+        current = tree_manifest(aside)
+        _require_no_mounts(aside, current, host)
+        difference = manifest_difference(entries, current)
+        if difference is not None:
+            raise ToolError(
+                f"{aside} changed since it was checked ({difference}): not removed"
+            )
         shutil.rmtree(aside)
         if os.path.lexists(aside):  # pragma: no cover - defensive post-rmtree guard
             raise ConfirmFailed(f"{aside} still exists after removal")
@@ -161,4 +172,6 @@ def run_cleanup_aside(opts: Options, host: Host, out: TextIO) -> int:
     _require_no_mounts(aside, entries, host)
     _require_copied(aside, opts.path, entries)
     print(f"Every entry of {aside} is on the volume at {opts.path}.", file=out)
-    return run_plan([_remove_step(opts, host, aside, identity)], opts.apply, out)
+    return run_plan(
+        [_remove_step(opts, host, aside, identity, entries)], opts.apply, out
+    )

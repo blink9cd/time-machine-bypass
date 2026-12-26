@@ -168,7 +168,7 @@ class RetryTest(_UnmountCase):
         self.fake.respond(self.argv, returncode=_REFUSED, stderr=_BUSY)
         with self.assertRaises(ToolError) as caught:
             self.act()
-        self.assertIn(f"lsof +D {self.where}", str(caught.exception))
+        self.assertIn(f"lsof +D {shlex.quote(str(self.where))}", str(caught.exception))
 
     def test_any_other_failure_is_not_retried(self) -> None:
         self.fake.respond(self.argv, returncode=_REFUSED, stderr=b"boom")

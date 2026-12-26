@@ -259,17 +259,23 @@ def restore_command(fstab: Path) -> str:
     return format_argv(["sudo", "cp", "--", str(backup_path(fstab)), str(fstab)])
 
 
+def read_fstab_if_present(host: Host, fstab: Path) -> Optional[str]:
+    """The fstab's text, or None when absent; an unreadable one is a ``ToolError``."""
+    try:
+        return host.read_text(fstab)
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ToolError(f"could not read {fstab}: {exc}") from exc
+
+
 def read_fstab(host: Host, fstab: Path) -> str:
     """The fstab's text; an absent fstab reads as empty, an unreadable one is an error.
 
     Empty is what an absent fstab means at boot: no line for anyone.
     """
-    try:
-        return host.read_text(fstab)
-    except FileNotFoundError:
-        return ""
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ToolError(f"could not read {fstab}: {exc}") from exc
+    text = read_fstab_if_present(host, fstab)
+    return "" if text is None else text
 
 
 def same_uuid(first: str, second: str) -> bool:
@@ -339,12 +345,8 @@ def describe_rewrite(fstab: Path, *, backup: bool) -> list[str]:
 
 
 def _exists(host: Host, path: Path) -> bool:
-    """Whether *path* can be read on *host*."""
-    try:
-        host.read_text(path)
-    except FileNotFoundError:
-        return False
-    return True
+    """Whether *path* exists on *host*; an unreadable file is a ``ToolError``."""
+    return read_fstab_if_present(host, path) is not None
 
 
 def _refuse_symlink(path: Path) -> None:

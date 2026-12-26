@@ -2,6 +2,14 @@
 
 Notable changes to this project, newest first.
 
+## 0.3.1 - 2026-12-26
+
+### Fixed
+
+- Hardened cleanup-aside handling, `/etc/fstab` reads, `mkdir` recovery, APFS casefold
+  checks, and pinned system tool resolution.
+- Improved cross-platform and Windows portability across tests and path handling.
+
 ## 0.3.0 - 2026-12-23
 
 ### Added

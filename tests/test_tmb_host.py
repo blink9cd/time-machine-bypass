@@ -13,6 +13,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import MappingProxyType
+from typing import cast
 from unittest import mock
 
 import tmb_host
@@ -121,6 +123,69 @@ class RealHostTest(unittest.TestCase):
         self.assertEqual(kwargs["stdout"], subprocess.PIPE)
         self.assertEqual(kwargs["stderr"], subprocess.PIPE)
         process.communicate.assert_called_once_with(timeout=5.0)
+
+    def test_run_pins_macos_system_tools_including_under_sudo(self) -> None:
+        cases = [
+            (
+                ["sudo", "diskutil", "info", "-plist", "disk1"],
+                ["/usr/bin/sudo", "/usr/sbin/diskutil", "info", "-plist", "disk1"],
+            ),
+            (
+                ["diskutil", "apfs", "list", "-plist"],
+                ["/usr/sbin/diskutil", "apfs", "list", "-plist"],
+            ),
+            (
+                ["ditto", "/a/", "/b/"],
+                ["/usr/bin/ditto", "/a/", "/b/"],
+            ),
+            (
+                ["sudo", "/usr/bin/plutil", "-extract", "k", "xml1", "-o", "-", "/p"],
+                [
+                    "/usr/bin/sudo",
+                    "/usr/bin/plutil",
+                    "-extract",
+                    "k",
+                    "xml1",
+                    "-o",
+                    "-",
+                    "/p",
+                ],
+            ),
+            (
+                ["/usr/bin/sudo", "chflags", "-h", "uchg", "/p"],
+                ["/usr/bin/sudo", "/usr/bin/chflags", "-h", "uchg", "/p"],
+            ),
+            (
+                ["sudo"],
+                ["/usr/bin/sudo"],
+            ),
+            (
+                [],
+                [],
+            ),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(tmb_host.pin_system_argv(raw), tuple(expected))
+        process = mock.Mock(returncode=0)
+        process.communicate.return_value = (b"", b"")
+        with mock.patch.object(
+            tmb_host.subprocess, "Popen", return_value=process
+        ) as popen:
+            result = self.host.run(["sudo", "tmutil", "addexclusion", "-v", "/p"], 5.0)
+        self.assertEqual(
+            popen.call_args.args[0],
+            ["/usr/bin/sudo", "/usr/bin/tmutil", "addexclusion", "-v", "/p"],
+        )
+        self.assertEqual(
+            result.argv,
+            ("/usr/bin/sudo", "/usr/bin/tmutil", "addexclusion", "-v", "/p"),
+        )
+
+    def test_macos_system_tools_is_immutable_at_runtime(self) -> None:
+        self.assertIsInstance(tmb_host.MACOS_SYSTEM_TOOLS, MappingProxyType)
+        with self.assertRaises(TypeError):
+            cast("dict[str, str]", tmb_host.MACOS_SYSTEM_TOOLS)["sudo"] = "/tmp/fake"
 
     def test_flags_of_a_plain_folder_is_zero(self) -> None:
         self.assertEqual(self.host.flags_of(self.tmp), 0)

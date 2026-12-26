@@ -25,7 +25,35 @@ class _DoctorCase(unittest.TestCase):
         self.tmp = Path(os.path.realpath(holder.name))
         self.folder = self.tmp / "work"
         self.folder.mkdir()
-        self.fake = fake_host.FakeHost(self.tmp, uid=os.lstat(self.folder).st_uid)
+        real_uid = os.lstat(self.folder).st_uid
+        if real_uid == 0:
+            uid = 501
+
+            class _OwnedStat:
+                def __init__(self, inner: os.stat_result, owner: int) -> None:
+                    self._inner = inner
+                    self.st_uid = owner
+
+                def __getattr__(self, name: str) -> object:
+                    return getattr(self._inner, name)
+
+            for fn_name in ("stat", "lstat"):
+                real_fn = getattr(os, fn_name)
+
+                def _wrap(
+                    path: object,
+                    *args: object,
+                    _fn: object = real_fn,
+                    **kwargs: object,
+                ) -> object:
+                    return _OwnedStat(_fn(path, *args, **kwargs), uid)  # type: ignore[operator]
+
+                patcher = mock.patch.object(tmb_doctor.os, fn_name, _wrap)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+        else:
+            uid = real_uid
+        self.fake = fake_host.FakeHost(self.tmp, uid=uid)
 
     def _run(self, *extra: str) -> Tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()

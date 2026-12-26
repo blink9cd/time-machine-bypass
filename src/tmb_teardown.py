@@ -48,7 +48,6 @@ from tmb_errors import EXIT_OK, ToolError
 from tmb_host import COMMAND_TIMEOUT, Host
 from tmb_options import Options
 from tmb_plan import (
-    ConfirmFailed,
     Slot,
     Step,
     command_step,
@@ -376,16 +375,24 @@ def _restore_step(host: Host, plan: Teardown) -> Step:
     )
 
 
+def _confirm_fstab_removed(host: Host, plan: Teardown) -> None:
+    """Verify *plan.fstab* no longer mounts a volume at *plan.path*."""
+    if (
+        tmb_fstab.entry_for(tmb_fstab.read_fstab(host, plan.fstab), plan.path)
+        is not None
+    ):
+        raise ToolError(f"{plan.fstab} still has a line for {plan.path}")
+
+
 def _fstab_step(host: Host, plan: Teardown) -> Step:
     """Step 7: remove the folder's fstab line, and read the fstab back without it."""
 
     def remove() -> None:
-        text = host.read_text(plan.fstab)
+        text = tmb_fstab.read_fstab(host, plan.fstab)
         tmb_fstab.replace_fstab(
             host, plan.fstab, tmb_fstab.remove_entry(text, plan.path)
         )
-        if tmb_fstab.entry_for(host.read_text(plan.fstab), plan.path) is not None:
-            raise ConfirmFailed(f"{plan.fstab} still has a line for {plan.path}")
+        confirmed(lambda: _confirm_fstab_removed(host, plan))
 
     commands = tmb_fstab.describe_rewrite(plan.fstab, backup=True)
     return Step(

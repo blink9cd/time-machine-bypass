@@ -204,6 +204,27 @@ class AppliedRunTest(TeardownFixture):
         )
         self.assertNotIn("chflags", "\n".join(recovery_lines(text)))
 
+    def test_corrupt_fstab_mid_plan_fails_with_recovery_not_traceback(self) -> None:
+        self.script_apply()
+        real_chflags = self.fake._chflags
+
+        def chflags_then_corrupt(argv: "tuple[str, ...]") -> None:
+            real_chflags(argv)
+            self.fstab.write_bytes(b"\xff\xfe")
+
+        self.fake.respond(
+            ["sudo", "chflags", "-h", "nouchg"],
+            prefix=True,
+            effect=chflags_then_corrupt,
+            once=True,
+        )
+        self.assertEqual(self.teardown_run(apply=True), EXIT_FAIL)
+        text = self.out.getvalue()
+        self.assertIn("FAILED at step 7:", text)
+        self.assertIn("could not read", text)
+        self.assertIn("Recovery, most recent first:", text)
+        self.assertNotIn(_DELETE, self.fake.calls)
+
     def test_the_warning_to_quit_writers_comes_before_the_steps(self) -> None:
         self.teardown_run()
         text = self.out.getvalue()

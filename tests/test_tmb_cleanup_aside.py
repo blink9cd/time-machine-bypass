@@ -28,7 +28,28 @@ class _CleanupAsideCase(unittest.TestCase):
         self.folder = self.tmp / "work"
         self.folder.mkdir()
         self.fstab = self.tmp / "fstab"
-        self.owner_uid = os.lstat(self.folder).st_uid
+        real_uid = os.lstat(self.folder).st_uid
+        if real_uid == 0:
+            # Windows reports st_uid == 0 for every path, which collides with the root guard.
+            self.owner_uid = 501
+            real_lstat = os.lstat
+
+            class _OwnedStat:
+                def __init__(self, inner: os.stat_result, uid: int) -> None:
+                    self._inner = inner
+                    self.st_uid = uid
+
+                def __getattr__(self, name: str) -> object:
+                    return getattr(self._inner, name)
+
+            def _lstat_owned(path: object) -> object:
+                return _OwnedStat(real_lstat(path), self.owner_uid)  # type: ignore[arg-type]
+
+            patcher = mock.patch.object(tmb_cleanup_aside.os, "lstat", _lstat_owned)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        else:
+            self.owner_uid = real_uid
         self.fake = fake_host.FakeHost(self.tmp, uid=self.owner_uid)
 
     def _configure_mounted(self, *, mounted_uuid: str = fake_host.FAKE_UUID_1) -> None:
@@ -184,6 +205,39 @@ class CleanupAsideTest(_CleanupAsideCase):
         self.assertEqual(code, EXIT_FAIL)
         self.assertIn("nothing is mounted", out)
         self.assertTrue(aside.is_dir())
+
+    def test_a_mount_inside_aside_after_the_check_stops_the_removal(self) -> None:
+        self._configure_mounted()
+        aside = self._make_aside()
+        for root in (aside, self.folder):
+            (root / "inner").mkdir()
+        real = tmb_cleanup_aside.run_plan
+
+        def mount_inside_then_run(*args: object) -> int:
+            self.fake.mount(aside / "inner")
+            return real(*args)  # type: ignore[arg-type]
+
+        with mock.patch.object(tmb_cleanup_aside, "run_plan", mount_inside_then_run):
+            code, out, _err = self._run("--apply")
+        self.assertEqual(code, EXIT_FAIL)
+        self.assertIn("mount point", out)
+        self.assertTrue((aside / "old.txt").is_file())
+
+    def test_a_new_file_inside_aside_after_the_check_stops_the_removal(self) -> None:
+        self._configure_mounted()
+        aside = self._make_aside()
+        real = tmb_cleanup_aside.run_plan
+
+        def add_file_then_run(*args: object) -> int:
+            (aside / "uncopied.txt").write_bytes(b"new")
+            return real(*args)  # type: ignore[arg-type]
+
+        with mock.patch.object(tmb_cleanup_aside, "run_plan", add_file_then_run):
+            code, out, _err = self._run("--apply")
+        self.assertEqual(code, EXIT_FAIL)
+        self.assertIn("changed since it was checked", out)
+        self.assertIn("uncopied.txt", out)
+        self.assertTrue((aside / "uncopied.txt").is_file())
 
     def test_an_fstab_that_is_not_utf8_is_a_refusal(self) -> None:
         self._configure_mounted()

@@ -38,7 +38,7 @@ from tmb_aside import aside_for, check_no_earlier_aside
 from tmb_errors import ToolError
 from tmb_host import COMMAND_TIMEOUT, COPY_TIMEOUT, Host, format_argv, run_checked
 from tmb_options import Options, require_volume_name
-from tmb_plan import Arg, ConfirmFailed, Slot, Step, command_step, run_plan
+from tmb_plan import Arg, ConfirmFailed, Slot, Step, command_step, confirmed, run_plan
 from tmb_size import SPACE_MARGIN, format_size, quota_arg
 from tmb_walk import (
     VOLUME_OWN,
@@ -98,14 +98,6 @@ def _check_folder(path: Path, uid: int) -> os.stat_result:
     return info
 
 
-def _read_fstab(host: Host, fstab: Path) -> Optional[str]:
-    """The fstab's text, or None when there is no fstab yet."""
-    try:
-        return host.read_text(fstab)
-    except FileNotFoundError:
-        return None
-
-
 def _check_unconfigured(host: Host, path: Path, text: Optional[str]) -> None:
     """Refuse a folder something is mounted at, or one the fstab already names."""
     if tmb_fstab.is_mount_point(path, host.device_of):
@@ -143,7 +135,7 @@ def validate(opts: Options, host: Host) -> SetupFacts:
     quota = _require_quota(opts)
     uid = host.getuid()
     folder = _check_folder(opts.path, uid)
-    text = _read_fstab(host, opts.fstab)
+    text = tmb_fstab.read_fstab_if_present(host, opts.fstab)
     _check_unconfigured(host, opts.path, text)
     check_no_earlier_aside(opts.path)
     apfs = tmb_macos.require_apfs(tmb_macos.volume_info(host, opts.path), opts.path)
@@ -195,15 +187,17 @@ def _mode_text(mode: int) -> str:
     return f"{mode:04o}"
 
 
-def _put_back(facts: SetupFacts) -> str:
-    """The command that undoes the rename aside, whether or not the folder came back.
+def _put_back(facts: SetupFacts, *, exists: bool = True) -> str:
+    """The command that undoes the rename aside.
 
-    A bare ``mv`` onto a recreated folder would move the aside into it, hiding the
-    original one level down; ``rmdir`` first removes the empty recreation, and on a
-    missing folder it fails before ``mv`` runs, so one form serves both cases.
+    When ``facts.path`` exists, a bare ``mv`` would nest the aside inside it, so
+    ``rmdir`` removes the empty recreation first; when ``facts.path`` is absent
+    (``mkdir`` failed before creating it), a bare ``mv`` puts it back directly.
     """
-    rmdir = format_argv(["rmdir", str(facts.path)])
-    return f"{rmdir} && {format_argv(['mv', str(facts.aside), str(facts.path)])}"
+    move = format_argv(["mv", str(facts.aside), str(facts.path)])
+    if not exists:
+        return move
+    return f"{format_argv(['rmdir', str(facts.path)])} && {move}"
 
 
 def _move_aside(facts: SetupFacts) -> None:
@@ -218,9 +212,10 @@ def _move_aside(facts: SetupFacts) -> None:
         os.mkdir(facts.path, 0o700)
         os.chmod(facts.path, facts.mode)
     except OSError as exc:
+        undo = _put_back(facts, exists=os.path.lexists(facts.path))
         raise ToolError(
             f"{facts.path} was moved to {facts.aside} but could not be recreated "
-            f"({exc}); to put it back: {_put_back(facts)}"
+            f"({exc}); to put it back: {undo}"
         ) from exc
 
 
@@ -385,17 +380,22 @@ def _fstab_recovery(fstab: Path, seen: _FstabSeen) -> str:
     return format_argv(["sudo", "rm", "--", str(fstab)])
 
 
+def _confirm_fstab(host: Host, facts: SetupFacts, uuid: Slot) -> None:
+    """Verify the rewritten fstab mounts *uuid* at *facts.path*."""
+    entry = tmb_fstab.entry_for(tmb_fstab.read_fstab(host, facts.fstab), facts.path)
+    if entry is None or entry.volume_id != uuid.get():
+        raise ToolError(
+            f"the fstab at {facts.fstab} does not mount {uuid.get()} at {facts.path}"
+        )
+
+
 def _write_fstab(host: Host, facts: SetupFacts, uuid: Slot, seen: _FstabSeen) -> None:
     """Append the volume's line to the fstab as it is now; confirm by re-reading."""
-    text = _read_fstab(host, facts.fstab)
+    text = tmb_fstab.read_fstab_if_present(host, facts.fstab)
     seen.existed = text is not None
     line = tmb_fstab.render_line(uuid.get(), facts.path)
     tmb_fstab.replace_fstab(host, facts.fstab, tmb_fstab.add_line(text or "", line))
-    entry = tmb_fstab.entry_for(_read_fstab(host, facts.fstab) or "", facts.path)
-    if entry is None or entry.volume_id != uuid.get():
-        raise ConfirmFailed(
-            f"the fstab at {facts.fstab} does not mount {uuid.get()} at {facts.path}"
-        )
+    confirmed(lambda: _confirm_fstab(host, facts, uuid))
 
 
 def _fstab_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:

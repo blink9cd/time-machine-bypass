@@ -374,21 +374,23 @@ class FailureTest(ApplyFixture):
         self.assertTrue((self.folder / "a.txt").is_file())
 
     def put_back(self) -> str:
-        """The one command that undoes a rename whether or not the folder came back."""
+        """The command that undoes a rename when the folder exists at its path."""
         return f"rmdir {q(self.folder)} && mv {q(self.aside)} {q(self.folder)}"
 
-    def recreate_failure(self) -> str:
+    def recreate_failure(self, *, exists: bool = True) -> str:
         """The FAILED line a recreate that raised "denied" prints."""
+        undo = self.put_back() if exists else f"mv {q(self.aside)} {q(self.folder)}"
         return (
             f"FAILED at step 2: {self.folder} was moved to {self.aside} but could not "
-            f"be recreated (denied); to put it back: {self.put_back()}"
+            f"be recreated (denied); to put it back: {undo}"
         )
 
     def test_a_failed_recreate_names_the_aside(self) -> None:
         self.script_apply()
         with mock.patch.object(os, "mkdir", side_effect=OSError("denied")):
             out = self.assert_failed(None, 1, 2)
-        self.assertIn(self.recreate_failure(), out.splitlines())
+        self.assertIn(self.recreate_failure(exists=False), out.splitlines())
+        self.assertNotIn(f"rmdir {q(self.folder)}", out)
         self.assertFalse(self.folder.exists())
         self.assertTrue((self.aside / "a.txt").is_file())
 
@@ -397,7 +399,7 @@ class FailureTest(ApplyFixture):
         self.script_apply()
         with mock.patch.object(os, "chmod", side_effect=OSError("denied")):
             out = self.assert_failed(None, 1, 2)
-        self.assertIn(self.recreate_failure(), out.splitlines())
+        self.assertIn(self.recreate_failure(exists=True), out.splitlines())
         self.assertEqual(os.listdir(self.folder), [])
         self.assertTrue((self.aside / "a.txt").is_file())
 

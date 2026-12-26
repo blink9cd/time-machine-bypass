@@ -5,7 +5,10 @@ the whole machine for a scripted fake (``tests/fake_host.py``) and nothing it ru
 reach a disk, a system preference or root. ``real_host()`` is the machine itself.
 
 Commands run without a shell, with stdout and stderr captured and stdin left attached
-to the terminal, so ``sudo`` can prompt for a password. Every run carries a timeout.
+to the terminal, so ``sudo`` can prompt for a password. Every run carries a timeout,
+and ``RealHost.run`` pins bare macOS system tool names (both ``argv[0]`` and the
+subcommand passed to ``sudo``) to canonical absolute paths so a poisoned ``PATH``
+cannot intercept privileged or disk commands.
 
 Entry point assumptions: imported by the entry point and the mode modules; standard
 library only, and safe on Python 3.9.
@@ -23,7 +26,8 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Protocol, Sequence
+from types import MappingProxyType
+from typing import Mapping, Optional, Protocol, Sequence
 
 from tmb_errors import ToolError
 
@@ -51,6 +55,47 @@ _STAMP_FORMAT = "%Y%m%d%H%M%S"
 #: Said by the user and group lookups on the one platform that has neither. The tool
 #: refuses to run off macOS before it asks, so this is a type-level guarantee only.
 _NO_POSIX_IDS = "user and group IDs exist only on a POSIX system"
+#: Canonical absolute macOS paths for every system tool invoked by this project.
+#: Pinning at ``RealHost.run`` blocks PATH hijacking for both ``sudo`` and the
+#: command ``sudo`` launches, while keeping printed dry-run/recovery commands and
+#: ``FakeHost`` test scripts concise.
+MACOS_SYSTEM_TOOLS: Mapping[str, str] = MappingProxyType(
+    {
+        "chflags": "/usr/bin/chflags",
+        "chmod": "/bin/chmod",
+        "chown": "/usr/sbin/chown",
+        "cp": "/bin/cp",
+        "diskutil": "/usr/sbin/diskutil",
+        "ditto": "/usr/bin/ditto",
+        "hdiutil": "/usr/bin/hdiutil",
+        "install": "/usr/bin/install",
+        "mdutil": "/usr/bin/mdutil",
+        "mount": "/sbin/mount",
+        "mv": "/bin/mv",
+        "plutil": "/usr/bin/plutil",
+        "rm": "/bin/rm",
+        "stat": "/usr/bin/stat",
+        "sudo": "/usr/bin/sudo",
+        "tmutil": "/usr/bin/tmutil",
+        "umount": "/sbin/umount",
+    }
+)
+
+
+def pin_system_argv(argv: Sequence[str]) -> tuple[str, ...]:
+    """Replace bare macOS system tool names in *argv* with canonical absolute paths.
+
+    Resolves ``argv[0]`` and, when ``argv[0]`` is ``sudo`` (bare or pinned), also
+    resolves ``argv[1]`` when it is a known macOS system binary. Already-absolute
+    paths and unknown commands (such as test interpreters) pass through unchanged.
+    """
+    items = list(argv)
+    if not items:
+        return ()
+    items[0] = MACOS_SYSTEM_TOOLS.get(items[0], items[0])
+    if items[0] == MACOS_SYSTEM_TOOLS["sudo"] and len(items) > 1:
+        items[1] = MACOS_SYSTEM_TOOLS.get(items[1], items[1])
+    return tuple(items)
 
 
 @dataclass(frozen=True)
@@ -153,7 +198,7 @@ class RealHost:
 
     def run(self, argv: Sequence[str], timeout: float) -> RunResult:
         """Run *argv*; a timeout or a program that cannot start is a ``ToolError``."""
-        command = tuple(argv)
+        command = pin_system_argv(argv)
         try:
             # stdin is deliberately not redirected, and the child stays in this
             # session and process group: sudo reads its password from the terminal.

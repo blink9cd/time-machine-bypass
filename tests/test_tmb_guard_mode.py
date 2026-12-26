@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import shlex
 import stat
 import tempfile
 import unittest
@@ -324,11 +325,12 @@ class FailureTest(_GuardModeCase):
         self.fake.respond(list(self.unmount()), returncode=1, stderr=_DISSENT)
         self.assertEqual(self.guard_run(apply=True), EXIT_FAIL)
         text = self.out.getvalue()
+        quoted = shlex.quote(str(self.folder))
         self.assertIn("FAILED at step 1:", text)
-        self.assertIn(f"lsof +D {self.folder}", text)
+        self.assertIn(f"lsof +D {quoted}", text)
         self.assertIn(
             f"Nothing was changed, so nothing needs undoing: quit what has "
-            f"{self.folder} open (lsof +D {self.folder} lists what), then run guard "
+            f"{self.folder} open (lsof +D {quoted} lists what), then run guard "
             "again.",
             text,
         )
