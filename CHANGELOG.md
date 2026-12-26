@@ -2,13 +2,27 @@
 
 Notable changes to this project, newest first.
 
+## 0.3.2 - 2026-12-26
+
+### Fixed
+
+- `tmb_fstab_steps.fstab_step` now wraps its post-rewrite `read_fstab` and verification check
+  in `confirmed(...)`, so a read-back failure raises `ConfirmFailed` and prints the fstab
+  restore command, matching `tmb_setup` and `tmb_teardown`.
+
+### Documentation
+
+- Updated `samples/README.md` to explain canonical absolute path pinning in `RealHost.run`
+  and point to `FakeHost` unit verification instead of a `PATH` shim snippet.
+- Clarified the `0.3.1` changelog entry and `tmb_setup.validate` docstring.
+
 ## 0.3.1 - 2026-12-26
 
 ### Fixed
 
-- Hardened cleanup-aside handling, `/etc/fstab` reads, `mkdir` recovery, APFS casefold
-  checks, and pinned system tool resolution.
-- Improved cross-platform and Windows portability across tests and path handling.
+- Hardened cleanup-aside handling, `/etc/fstab` reads, `mkdir` recovery, and pinned system
+  tool resolution, with `MACOS_SYSTEM_TOOLS` exposed as an immutable `MappingProxyType`.
+- Improved test-suite Windows portability.
 
 ## 0.3.0 - 2026-12-23
 

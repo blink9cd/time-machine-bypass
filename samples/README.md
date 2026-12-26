@@ -69,21 +69,11 @@ chflags nouchg "$real/throwaway"
 Expected: `ok mount point guard: the empty mount point is immutable, so a write there fails`.
 
 Both runs read the stand-in fstab and `stat` the folder and its parent, and nothing else:
-neither runs `diskutil`, `tmutil`, `mdutil` or `sudo`. To see that for yourself, put a
-folder of logging stand-ins first on `PATH`:
-
-```bash
-: "${real:?run the commands under Make a throwaway folder first}"
-mkdir "$real/bin"
-for name in diskutil tmutil mdutil sudo ditto; do
-  printf '#!/bin/sh\necho "%s $*" >> "%s/calls.log"\nexit 1\n' "$name" "$real" > "$real/bin/$name"
-  chmod +x "$real/bin/$name"
-done
-PATH="$real/bin:$PATH" python3 time_machine_bypass.py --mode status --path "$real/throwaway" --fstab "$real/fstab"
-ls "$real/calls.log"
-```
-
-Expected: the same nine lines, then `ls` saying `calls.log` does not exist.
+neither runs `diskutil`, `tmutil`, `mdutil`, or `sudo`. `RealHost.run` pins macOS system
+tools to their canonical absolute paths (such as `/usr/sbin/diskutil` and `/usr/bin/sudo`),
+so prepending a `PATH` shim folder cannot intercept them. The unit suite verifies that
+these status paths execute zero external commands using `FakeHost` (see
+`tests/test_tmb_status.py` and `tests/fake_host.py`).
 
 ## Guarding the folder, as a dry run
 

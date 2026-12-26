@@ -131,7 +131,7 @@ def _check_space(data: TreeStats, quota: int, free: int) -> None:
 
 
 def validate(opts: Options, host: Host) -> SetupFacts:
-    """Every precondition of setup, in the spec's order, or a ``ToolError``."""
+    """Every precondition of setup, in the order they depend, or a ``ToolError``."""
     quota = _require_quota(opts)
     uid = host.getuid()
     folder = _check_folder(opts.path, uid)

@@ -13,9 +13,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
+from tmb_errors import ToolError
 from tmb_fstab import describe_rewrite, read_fstab, replace_fstab, restore_command
 from tmb_host import Host
-from tmb_plan import ConfirmFailed, Step
+from tmb_plan import Step, confirmed
 
 
 def fstab_step(
@@ -33,12 +34,15 @@ def fstab_step(
     block prints this step's restore command too.
     """
 
-    def act() -> None:
-        replace_fstab(host, fstab, edit(read_fstab(host, fstab)))
+    def verify() -> None:
         if not took(read_fstab(host, fstab)):
-            raise ConfirmFailed(
+            raise ToolError(
                 f"{fstab} does not show the change ({what}) after the rewrite"
             )
+
+    def act() -> None:
+        replace_fstab(host, fstab, edit(read_fstab(host, fstab)))
+        confirmed(verify)
 
     commands = "; ".join(describe_rewrite(fstab, backup=True))
     return Step(f"in {fstab}, {what}: {commands}", act, restore_command(fstab))

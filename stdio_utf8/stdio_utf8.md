@@ -151,7 +151,7 @@ as a visible escape:
 | Characters | Printed as |
 | --- | --- |
 | C0 controls U+0000–U+001F (tab and newline among them), DEL U+007F, C1 U+0080–U+009F, soft hyphen U+00AD | `\xNN`, lowercase hex (a tab is `\x09`, never `\t`) |
-| U+061C, U+200B, U+200E, U+200F, U+202A–U+202E, U+2060–U+206F, U+2028, U+2029, U+FEFF | `\uXXXX`, lowercase hex |
+| U+061C, U+200B, U+200E, U+200F, U+202A–U+202E, U+2060–U+2064, U+2066–U+206F, U+2028, U+2029, U+FEFF | `\uXXXX`, lowercase hex |
 | Unicode tag characters U+E0000–U+E007F | `\UXXXXXXXX`, lowercase hex |
 
 Every other character (accents, CJK, emoji, U+200C/U+200D joiners, and a lone surrogate)
