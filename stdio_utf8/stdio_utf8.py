@@ -119,7 +119,8 @@ def force_utf8_streams(first: IO[str], /, *more: IO[str]) -> tuple[str, ...]:
             stream.reconfigure(encoding=ENCODING, errors=_errors_for(stream))
         except ValueError:
             continue
-        changed.append(getattr(stream, "name", repr(stream)))
+        name = getattr(stream, "name", None)
+        changed.append(repr(stream) if name is None else str(name))
     return tuple(changed)
 
 
@@ -155,8 +156,7 @@ _UNSAFE_CODES = (
     0x200F,
     *range(0x202A, 0x202F),
     *range(0x2060, 0x2065),
-    *range(0x2066, 0x206A),
-    *range(0x206A, 0x2070),
+    *range(0x2066, 0x2070),
     0x2028,
     0x2029,
     0xFEFF,

@@ -32,6 +32,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, TextIO
 
+import stdio_utf8
 import tmb_commands
 import tmb_fstab
 import tmb_guard
@@ -40,7 +41,7 @@ import tmb_unmount
 from tmb_errors import EXIT_OK, ToolError
 from tmb_host import COMMAND_TIMEOUT, Host, format_argv
 from tmb_options import Options
-from tmb_plan import Step, command_step, render, run_plan
+from tmb_plan import Step, command_step, render, run_plan, safe_diagnostic
 from tmb_resize_confirm import unmounted
 
 #: What an immutable folder with nothing mounted on it prints, instead of any step.
@@ -242,7 +243,9 @@ def _guard_step(host: Host, job: GuardJob, out: TextIO) -> Step:
     def act() -> None:
         require_empty(host, job.path, then)
         if tmb_guard.is_guarded(host.flags_of(job.path)):
-            print(_ALREADY_UNDER.format(path=job.path), file=out)
+            stdio_utf8.print_escaped(
+                safe_diagnostic(_ALREADY_UNDER.format(path=job.path)), out
+            )
             return
         # Set before the command: a confirm that fails after it ran still prints
         # the undo, since the flag may have taken.
@@ -301,17 +304,23 @@ def plan_guard(job: GuardJob, host: Host, out: TextIO) -> list[Step]:
 def _print_intro(job: GuardJob, out: TextIO) -> None:
     """What the run will do, and, for a mounted volume, to quit what writes there."""
     if not job.mounted:
-        print(_DESCRIBE_UNMOUNTED.format(path=job.path), file=out)
+        stdio_utf8.print_escaped(
+            safe_diagnostic(_DESCRIBE_UNMOUNTED.format(path=job.path)), out
+        )
         return
-    print(_DESCRIBE_MOUNTED.format(uuid=job.uuid, path=job.path), file=out)
-    print(_QUIT_WRITERS.format(path=job.path), file=out)
+    stdio_utf8.print_escaped(
+        safe_diagnostic(_DESCRIBE_MOUNTED.format(uuid=job.uuid, path=job.path)), out
+    )
+    stdio_utf8.print_escaped(safe_diagnostic(_QUIT_WRITERS.format(path=job.path)), out)
 
 
 def _print_done(job: GuardJob, out: TextIO) -> None:
     """What the run left, and the status command to check it with."""
     done = _DONE_MOUNTED if job.mounted else _DONE_UNMOUNTED
-    print(done.format(path=job.path), file=out)
-    print(f"  {tmb_commands.status_command(job.path, job.fstab)}", file=out)
+    stdio_utf8.print_escaped(safe_diagnostic(done.format(path=job.path)), out)
+    stdio_utf8.print_escaped(
+        f"  {tmb_commands.status_command(job.path, job.fstab)}", out
+    )
 
 
 def run_guard(opts: Options, host: Host, out: TextIO) -> int:
@@ -322,7 +331,9 @@ def run_guard(opts: Options, host: Host, out: TextIO) -> int:
     """
     job = validate(opts, host)
     if _nothing_to_do(host, job):
-        print(ALREADY_GUARDED.format(path=job.path), file=out)
+        stdio_utf8.print_escaped(
+            safe_diagnostic(ALREADY_GUARDED.format(path=job.path)), out
+        )
         return EXIT_OK
     _print_intro(job, out)
     code = run_plan(plan_guard(job, host, out), opts.apply, out)

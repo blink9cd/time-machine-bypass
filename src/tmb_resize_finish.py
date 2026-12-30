@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
+import stdio_utf8
 import tmb_macos
 import tmb_privacy
 from tmb_errors import ToolError
@@ -47,7 +48,7 @@ from tmb_fstab import (
 from tmb_fstab_steps import fstab_step
 from tmb_host import COMMAND_TIMEOUT, Host, format_argv, run_checked
 from tmb_options import Options, volume_name_stem
-from tmb_plan import Step, comment_text, render, run_plan
+from tmb_plan import Step, comment_text, render, run_plan, safe_diagnostic
 
 #: Printed by the last step when Time Machine still lists the deleted volume.
 _STALE_EXCLUSION = (
@@ -198,11 +199,13 @@ def _exclusions_step(job: FinishJob, host: Host, out: TextIO) -> Step:
 
     def note() -> None:
         if job.retired.upper() in tmb_macos.excluded_volume_uuids(host):
-            print(_STALE_EXCLUSION.format(uuid=job.retired), file=out)
+            stdio_utf8.print_escaped(
+                safe_diagnostic(_STALE_EXCLUSION.format(uuid=job.retired)), out
+            )
 
     return Step(
-        f"check Time Machine's exclusions for the deleted volume {job.retired}: "
-        f"{render(argv)}",
+        f"check Time Machine's exclusions for the deleted volume "
+        f"{stdio_utf8.spell_unsafe(job.retired)}: {render(argv)}",
         note,
         recover=argv,
         final_cleanup=True,
@@ -254,8 +257,10 @@ def run_finish(opts: Options, host: Host, out: TextIO) -> int:
         host, tmb_privacy.EXCLUSIONS_READ_COMMAND, apply=opts.apply, out=out
     )
     steps = plan_finish(job, host, out)
-    print(
-        f"Finish the resize of {job.path}: delete the retired volume {job.retired}.",
-        file=out,
+    stdio_utf8.print_escaped(
+        safe_diagnostic(
+            f"Finish the resize of {job.path}: delete the retired volume {job.retired}."
+        ),
+        out,
     )
     return run_plan(steps, opts.apply, out)

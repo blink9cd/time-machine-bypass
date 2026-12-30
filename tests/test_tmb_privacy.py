@@ -118,6 +118,14 @@ class CheckTest(_ProbeCase):
         self.assertIn(_SETTINGS, text)
         self.assertIn("--apply", text)
 
+    def test_dry_run_warning_escapes_ansi_and_bidi_in_terminal_name(self) -> None:
+        self.fake.probe_error = _DENIED
+        self.fake.env["TERM_PROGRAM"] = "iTerm\x1b[31m\u202e"
+        text = self.check(apply=False)
+        self.assertIn("iTerm\\x1b[31m\\u202e", text)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\u202e", text)
+
 
 class SetupPreflightTest(SetupFixture):
     def test_an_applied_setup_without_the_grant_is_refused_before_step_1(self) -> None:

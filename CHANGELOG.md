@@ -2,6 +2,33 @@
 
 Notable changes to this project, newest first.
 
+## 0.3.3 - 2026-12-29
+
+### Fixed
+
+- Preserved raw line endings in `RealHost.read_text` and `FakeHost.read_text`, aligned fstab
+  field and marker parsing with BSD `fstab(5)` ASCII delimiters, guarded `same_path` against
+  relative paths, and refused pre-existing symlinks at the target fstab path in `replace_fstab`.
+- Routed all human-facing stdout writes through `stdio_utf8.print_escaped` and escaped unsafe
+  terminal control sequences and bidi overrides in diagnostics, status checks, and recovery
+  comments via `stdio_utf8.spell_unsafe`.
+- Handled `ProcessLookupError` in `tmb_host._stop`, checked pinned canonical paths in
+  `--mode doctor`, guarded `lstat` and `is_mount_point` errors in `doctor --path`, rejected
+  empty `--path`, and aligned `PROG` with `argv[0]`.
+- Checked for mount points before walking in `cleanup-aside` and re-verified file contents
+  before `rmtree`; added `VOLUME_PRIVATE` and pre-rename `aside` existence checks in `setup`;
+  checked `is_mount_point` after mount and padded `chmod` mode to four octal digits in `resize`;
+  checked `hidden` path availability in `teardown.validate`; joined `fstab_step` dry-run
+  commands with `&&`; removed contradictory/duplicate busy-unmount hints; fixed singular/plural
+  step and entry counts; and removed unused entries from `MACOS_SYSTEM_TOOLS`.
+- Rewrote `stdio_utf8/tests/test_escaping.py` to stay compatible with Python 3.9 syntax.
+
+### Documentation
+
+- Updated `docs/time-machine-bypass.webp` to show `python3` and all nine `status` checks.
+- Fixed inaccuracies and typos in `README.md`, `stdio_utf8/stdio_utf8.md`, and `tmb_macos.py`,
+  and added `pyproject.toml`, `CHANGELOG.md`, `LICENSE`, and `NOTICE` to the layout table.
+
 ## 0.3.2 - 2026-12-26
 
 ### Fixed

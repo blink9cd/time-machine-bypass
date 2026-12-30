@@ -52,7 +52,7 @@ NEW_QUOTA = 20 * GB
 NEW_QUOTA_ARG = "20g"
 #: The folder's root mode, set on purpose to differ from mkdir's default.
 FOLDER_MODE = 0o777 if sys.platform == "win32" else 0o750
-FOLDER_MODE_ARG = f"{FOLDER_MODE:o}"
+FOLDER_MODE_ARG = f"{FOLDER_MODE:04o}"
 #: Where the parent folder's volume is mounted, as diskutil would report it.
 PARENT_MOUNT = "/System/Volumes/Data"
 #: What diskutil says, on stderr, for an identifier it cannot find.

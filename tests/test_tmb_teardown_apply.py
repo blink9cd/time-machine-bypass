@@ -364,8 +364,11 @@ class InjectedFailureTest(TeardownFixture):
             return contextlib.nullcontext()
 
         def hidden_taken() -> ContextManager[object]:
-            self.hidden.mkdir()
-            return self._respond_once(unmount, effect=self._unmount(["late.txt"]))
+            def unmount_and_take_hidden(argv: tuple[str, ...]) -> None:
+                self.hidden.mkdir()
+                self._unmount(["late.txt"])(argv)
+
+            return self._respond_once(unmount, effect=unmount_and_take_hidden)
 
         def still_listed() -> ContextManager[object]:
             self.fake.respond_apfs_list([self.container(with_volume=True)], once=True)
@@ -399,7 +402,7 @@ class InjectedFailureTest(TeardownFixture):
                 "unmount busy, with its hint",
                 lambda: self._respond_once(unmount, fail=True),
                 3,
-                hint=f"lsof +D {shlex.quote(folder)}",
+                hint=f"Something has {shlex.quote(folder)} open: quit it",
             ),
             _Injection(
                 "unmount does not take", lambda: self._respond_once(unmount), 3, True

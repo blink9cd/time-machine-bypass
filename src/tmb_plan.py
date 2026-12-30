@@ -53,6 +53,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence, TextIO, Union
 
+import stdio_utf8
 from tmb_errors import EXIT_FAIL, EXIT_OK, ToolError
 from tmb_host import Host, run_checked
 
@@ -139,23 +140,21 @@ def render(argv: Sequence[Arg]) -> str:
     return " ".join(_render_item(item) for item in argv)
 
 
-#: The highest C0 control character, and DEL: each ends or corrupts a printed line.
-_LAST_C0 = 0x1F
-_DEL = 0x7F
-
-
 def comment_text(value: object) -> str:
     r"""*value* as text safe inside a printed ``#`` recovery comment.
 
     A shell comment ends at a newline whatever quoting surrounds it, so a folder named
     with one would turn the rest of the comment into a command a pasted recovery block
-    runs as root. Every control character is shown as ``\xNN`` instead; spaces and
-    quotes, which a comment needs no protection from, are left as they are.
+    runs as root. Delegates to ``stdio_utf8.spell_unsafe`` so C0/C1 controls, DEL,
+    Unicode line/paragraph separators, and bidi overrides print as visible escapes while
+    spaces and quotes are left as they are.
     """
-    return "".join(
-        f"\\x{ord(char):02x}" if ord(char) <= _LAST_C0 or ord(char) == _DEL else char
-        for char in str(value)
-    )
+    return stdio_utf8.spell_unsafe(str(value))
+
+
+def safe_diagnostic(text: str) -> str:
+    r"""Escape unsafe terminal characters in *text* while preserving ``\n`` line breaks."""
+    return "\n".join(stdio_utf8.spell_unsafe(line) for line in text.split("\n"))
 
 
 def resolve(argv: Sequence[Arg]) -> list[str]:
@@ -254,8 +253,8 @@ def command_step(
 def _print_dry_run(steps: Sequence[Step], out: TextIO) -> int:
     """List every step, numbered, and say nothing was done."""
     for number, step in enumerate(steps, start=1):
-        print(f"  {number}. {step.shown()}", file=out)
-    print(DRY_RUN_FOOTER, file=out)
+        stdio_utf8.print_escaped(f"  {number}. {step.shown()}", out)
+    stdio_utf8.print_escaped(DRY_RUN_FOOTER, out)
     return EXIT_OK
 
 
@@ -267,10 +266,12 @@ def _ran_line(step: Step, number: int) -> Optional[str]:
 
 def _print_retry(step: Step, out: TextIO) -> None:
     """A failed final cleanup's recovery: its own line only, as the retry."""
-    print(_FINAL_HEADER, file=out)
+    stdio_utf8.print_escaped(_FINAL_HEADER, out)
     line = step.recovery_line()
-    print(f"  {line if line is not None else '(nothing to retry)'}", file=out)
-    print(_NOT_UNDONE, file=out)
+    stdio_utf8.print_escaped(
+        f"  {line if line is not None else '(nothing to retry)'}", out
+    )
+    stdio_utf8.print_escaped(_NOT_UNDONE, out)
 
 
 def _print_recovery(done: Sequence[Step], ran: Optional[str], out: TextIO) -> None:
@@ -279,14 +280,14 @@ def _print_recovery(done: Sequence[Step], ran: Optional[str], out: TextIO) -> No
     *ran* is the failed step's own line when its command ran; the completed steps'
     lines follow it.
     """
-    print(_RECOVERY_HEADER, file=out)
+    stdio_utf8.print_escaped(_RECOVERY_HEADER, out)
     rendered = (step.recovery_line() for step in reversed(done))
     lines = [line for line in (ran, *rendered) if line is not None]
     if not lines:
-        print(_NOTHING_TO_UNDO, file=out)
+        stdio_utf8.print_escaped(_NOTHING_TO_UNDO, out)
     for line in lines:
-        print(f"  {line}", file=out)
-    print(_NOT_UNDONE, file=out)
+        stdio_utf8.print_escaped(f"  {line}", out)
+    stdio_utf8.print_escaped(_NOT_UNDONE, out)
 
 
 def run_plan(steps: Sequence[Step], apply: bool, out: TextIO) -> int:
@@ -301,11 +302,13 @@ def run_plan(steps: Sequence[Step], apply: bool, out: TextIO) -> int:
         return _print_dry_run(steps, out)
     done: list[Step] = []
     for number, step in enumerate(steps, start=1):
-        print(f"  {number}. {step.shown()}", file=out)
+        stdio_utf8.print_escaped(f"  {number}. {step.shown()}", out)
         try:
             step.action()
         except (ToolError, OSError) as exc:
-            print(f"FAILED at step {number}: {exc}", file=out)
+            stdio_utf8.print_escaped(
+                safe_diagnostic(f"FAILED at step {number}: {exc}"), out
+            )
             if step.final_cleanup:
                 _print_retry(step, out)
                 return EXIT_FAIL
@@ -313,5 +316,7 @@ def run_plan(steps: Sequence[Step], apply: bool, out: TextIO) -> int:
             _print_recovery(done, ran, out)
             return EXIT_FAIL
         done.append(step)
-    print(f"Done: all {len(steps)} steps completed.", file=out)
+    count = len(steps)
+    word = "step" if count == 1 else "steps"
+    stdio_utf8.print_escaped(f"Done: all {count} {word} completed.", out)
     return EXIT_OK

@@ -21,6 +21,7 @@ import stat
 from pathlib import Path
 from typing import Optional, TextIO
 
+import stdio_utf8
 import tmb_fstab
 import tmb_macos
 from tmb_aside import ASIDE_INFIX, asides_beside
@@ -29,7 +30,6 @@ from tmb_host import Host, format_argv
 from tmb_options import Options
 from tmb_plan import ConfirmFailed, Step, run_plan
 from tmb_walk import (
-    KIND_DIR,
     KIND_FILE,
     VOLUME_OWN,
     Manifest,
@@ -92,18 +92,30 @@ def _aside_identity(aside: Path, host: Host) -> tuple[int, int]:
     return found.st_dev, found.st_ino
 
 
-def _require_no_mounts(aside: Path, entries: Manifest, host: Host) -> None:
-    """Refuse when *aside*, or a folder inside it, is a mount point."""
-    folders = [aside / entry.path for entry in entries if entry.kind == KIND_DIR]
-    for folder in (aside, *folders):
-        if tmb_fstab.is_mount_point(folder, host.device_of):
-            raise ToolError(
-                f"{folder} is a mount point; refusing to remove a mounted volume"
-            )
+def _require_no_mounts(aside: Path, host: Host) -> None:
+    """Refuse when *aside*, or any folder inside it, is a mount point.
+
+    Checks *aside* itself first and inspects each child directory before ``os.walk``
+    descends into it, so a mounted volume inside *aside* is never traversed.
+    """
+    if tmb_fstab.is_mount_point(aside, host.device_of):
+        raise ToolError(
+            f"{aside} is a mount point; refusing to remove a mounted volume"
+        )
+    for folder, dirnames, _filenames in os.walk(aside):
+        for name in list(dirnames):
+            child = Path(folder) / name
+            if os.path.islink(child):
+                continue
+            if tmb_fstab.is_mount_point(child, host.device_of):
+                raise ToolError(
+                    f"{child} is a mount point; refusing to remove a mounted volume"
+                )
 
 
 def _content_difference(aside: Path, path: Path, entries: Manifest) -> Optional[str]:
     """The first file whose bytes differ between the two folders, or None."""
+    filecmp.clear_cache()
     for entry in entries:
         if entry.kind != KIND_FILE:
             continue
@@ -116,16 +128,23 @@ def _content_difference(aside: Path, path: Path, entries: Manifest) -> Optional[
     return None
 
 
-def _require_copied(aside: Path, path: Path, entries: Manifest) -> None:
-    """Refuse unless every one of the aside's *entries* is on the volume, unchanged."""
+def _volume_manifest_difference(
+    aside: Path, path: Path, entries: Manifest
+) -> Optional[str]:
+    """The first entry of *aside* missing or altered in metadata on *path*, or None."""
     # As setup's own check: macOS's entries at the volume's root are not part of the
     # copy, and some are root-only, so skip those the aside does not hold itself.
     own = VOLUME_OWN - set(os.listdir(aside))
     on_volume = set(tree_manifest(path, skip_top=own))
     shared = tuple(entry for entry in entries if entry in on_volume)
-    difference = manifest_difference(entries, shared) or _content_difference(
+    return manifest_difference(entries, shared)
+
+
+def _require_copied(aside: Path, path: Path, entries: Manifest) -> None:
+    """Refuse unless every one of the aside's *entries* is on the volume, unchanged."""
+    difference = _volume_manifest_difference(
         aside, path, entries
-    )
+    ) or _content_difference(aside, path, entries)
     if difference is not None:
         raise ToolError(
             f"{aside} is not all on the volume at {path}: {difference}; nothing was "
@@ -149,12 +168,24 @@ def _remove_step(
         _require_volume(opts, host)
         if _aside_identity(aside, host) != identity:
             raise ToolError(f"{aside} changed since it was checked: not removed")
+        _require_no_mounts(aside, host)
         current = tree_manifest(aside)
-        _require_no_mounts(aside, current, host)
-        difference = manifest_difference(entries, current)
-        if difference is not None:
+        aside_diff = manifest_difference(entries, current)
+        if aside_diff is not None:
             raise ToolError(
-                f"{aside} changed since it was checked ({difference}): not removed"
+                f"{aside} changed since it was checked ({aside_diff}): not removed"
+            )
+        manifest_diff = _volume_manifest_difference(aside, opts.path, current)
+        if manifest_diff is not None:
+            raise ToolError(
+                f"the volume at {opts.path} changed since it was checked "
+                f"({manifest_diff}): not removed"
+            )
+        content_diff = _content_difference(aside, opts.path, current)
+        if content_diff is not None:
+            raise ToolError(
+                f"{aside} and the volume at {opts.path} no longer match "
+                f"({content_diff}): not removed"
             )
         shutil.rmtree(aside)
         if os.path.lexists(aside):  # pragma: no cover - defensive post-rmtree guard
@@ -168,10 +199,15 @@ def run_cleanup_aside(opts: Options, host: Host, out: TextIO) -> int:
     _require_volume(opts, host)
     aside = _only_aside(opts.path)
     identity = _aside_identity(aside, host)
+    _require_no_mounts(aside, host)
     entries = tree_manifest(aside)
-    _require_no_mounts(aside, entries, host)
     _require_copied(aside, opts.path, entries)
-    print(f"Every entry of {aside} is on the volume at {opts.path}.", file=out)
+    stdio_utf8.print_escaped(
+        stdio_utf8.spell_unsafe(
+            f"Every entry of {aside} is on the volume at {opts.path}."
+        ),
+        out,
+    )
     return run_plan(
         [_remove_step(opts, host, aside, identity, entries)], opts.apply, out
     )

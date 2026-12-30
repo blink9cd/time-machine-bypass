@@ -62,8 +62,8 @@ no `git worktree repair`.
   (`xcode-select --install` if `python3` asks for them). Nothing else to install, and
   `dependencies` in `pyproject.toml` is empty.
 - An administrator account, for `sudo`. Run the tool as yourself, never as root.
-- Full Disk Access for your terminal app, which an applied setup, resize, or teardown checks
-  for before its first step; see
+- Full Disk Access for your terminal app, which an applied setup, resize, resize `--finish`,
+  or teardown checks for before its first step; see
   [What to know before `--apply`](#what-to-know-before---apply).
 
 Every command below is run from the repository root.
@@ -76,7 +76,7 @@ Every command below is run from the repository root.
 | `--path` | all except doctor | required there | the folder (optional for `doctor`), resolved through symlinks before use, since the fstab and the mount see the real path |
 | `--quota` | setup, resize | required there | size ceiling: a whole number and `k`, `m`, `g`, or `t`, powers of 1000 as diskutil reads them (`40g` is 40,000,000,000 bytes) |
 | `--name` | setup | `bypass-` and the folder's name | the new volume's name |
-| `--fstab` | all | `/etc/fstab` | the fstab read and, with `--apply`, rewritten |
+| `--fstab` | all except doctor | `/etc/fstab` | the fstab read and, with `--apply`, rewritten |
 | `--warn-percent` | status | `90` | use of the quota at or above this whole percentage, 1 to 100, is "needs attention" |
 | `--finish` | resize | off | delete the volume a previous resize retired; takes no `--quota` |
 | `--no-guard` | setup | off | leave out step 3, so the empty folder the volume mounts over stays writable (below) |
@@ -171,7 +171,8 @@ at it; the fstab has no line for it; its volume is APFS, and the container comes
 that container; the data in P (every file and symlink, `lstat` sizes, links not followed) is
 under Q, and fits the container's free space with a 1 GB margin; the aside path
 `P.bypass-aside-<stamp>` is free (the stamp is the UTC time, `YYYYmmddHHMMSS`), and no aside
-from an earlier setup is beside P, since it may hold the only copy of the data; and a
+from an earlier setup is beside P, since it may hold the only copy of the data; no top-level
+entry in P uses a macOS volume-private name (such as `.Trashes` or `.Spotlight-V100`); and a
 `.metadata_never_index` at P's top, if there is one, is an empty file (anything else is
 refused, saying it is not the empty file this tool keeps there and to move it aside or rename
 it first). A refusal names its reason and exits `2`. The Full Disk Access check (below)
@@ -335,7 +336,8 @@ the retry.
 
 **Validation.** The fstab has a line for P, the volume it names is the one mounted at P, no
 retired volume is pending (finish the resize first), the data fits the parent container's free
-space with the margin, and the restore folder's name is free. As in resize, each
+space with the margin, and both the restore folder's name and `P.bypass-hidden-<stamp>` are
+free. As in resize, each
 volume-private name present at P's root must be the root-owned folder macOS made, and a
 `.metadata_never_index` there must be an empty file, or the run refuses (exit `2`). The Full
 Disk Access check (below) comes last.
@@ -441,7 +443,7 @@ is mounted at P, so `mount point guard` reads ok whenever the volume is next not
 | --- | --- |
 | `0` | `status`: every check is ok; `doctor`: no check failed. Every other mode: every step was printed (dry run) or completed (`--apply`) |
 | `1` | `status`: any check is WARN or FAIL, a host command failing during a check included; `doctor`: any check is FAIL, off macOS and as root included. Every other mode: a step failed under `--apply`; its recovery commands are printed and none is run |
-| `2` | a usage error; a run refused before any check or step (off macOS or as root, except `doctor`, a validation that failed, a host command or read failing while validating, an `--apply` run without Full Disk Access); and for `status`, a folder the fstab does not configure |
+| `2` | a usage error; a run refused before any check or step (off macOS or as root (except `doctor`), a validation that failed, a host command or read failing while validating, an `--apply` run without Full Disk Access); and for `status`, a folder the fstab does not configure |
 
 ## Recovery is printed, never run
 
@@ -465,12 +467,13 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
 
 ## What to know before `--apply`
 
-- **Quit whatever writes to the folder first**, in every mode. Every mode confirms its copy by
-  comparing a manifest of both sides (paths, kinds, file sizes, link targets), and resize and
-  teardown compare again just before they unmount. So a write that adds, removes, renames, or resizes
-  something fails the check. A write that rewrites a file in place at the same size is not
-  caught, since neither file contents nor modification times are compared, and a write that
-  lands after the copy lands on the side that is about to be retired.
+- **Quit whatever writes to the folder first**, in every mode. `setup`, `resize`, and `teardown`
+  confirm their copy by comparing a manifest of both sides (paths, kinds, file sizes, link targets),
+  and `resize` and `teardown` compare again just before they unmount. So a write that adds, removes,
+  renames, or resizes something fails the check. A write that rewrites a file in place at the same
+  size is not caught by those manifest checks, since neither file contents nor modification times
+  are compared (by contrast, `cleanup-aside` compares file bytes before removing the aside folder),
+  and a write that lands after the copy lands on the side that is about to be retired.
 - **Snapshots already taken still pin data until they expire.** Setup stops new snapshots
   covering the folder, but the ones already taken still hold everything the folder held when
   they were taken, and the aside copy, a retired volume, and a torn-down volume's data the same
@@ -531,8 +534,9 @@ excluded, so it cannot tell you whether the exclusion of its own is still on rec
   "dissented by" mds; it was seen only on a mount that was not `nobrowse`, which a new
   volume's first mount now is, and that is the mount the remounts unmount. So when an
   unmount (the remounts, setup's step 9 and resize's step 9; resize's steps 12 and 14;
-  teardown's step 3; guard's step 1) is refused with text saying it was dissented or the resource was busy,
-  the tool reads whether the folder is still mounted, waits 1, 2, 4, 8, and then 16 seconds
+  teardown's step 3; guard's step 1) exits non-zero, the tool first checks whether the folder is
+  already unmounted; if it is still mounted and the output says it was dissented or the resource
+  was busy, the tool waits 1, 2, 4, 8, and then 16 seconds
   between tries, about half a minute in all, and stops as soon as the folder is unmounted.
   Any other refusal fails at once. Still busy after the last try, the step fails as any other
   does, naming the process diskutil named, and says to wait for it to let go or quit it before
@@ -630,7 +634,7 @@ Every host command goes through one seam, `tmb_host.Host`, and so do the Full Di
 probe, the environment it names the app from, and the waits between unmount retries.
 `RealHost.run` pins bare macOS system tool names (`sudo` and system tools such as
 `diskutil`, `tmutil`, `mdutil`, `ditto`, `chflags`, `chown`, `chmod`, `install`, `mv`,
-`cp`, `rm`) to canonical absolute paths (`/usr/bin/sudo`, `/usr/sbin/diskutil`, etc.)
+`cp`, `stat`, `plutil`) to canonical absolute paths (`/usr/bin/sudo`, `/usr/sbin/diskutil`, etc.)
 before spawning, preventing `PATH` hijacking while keeping printed dry-run and recovery
 commands concise. The
 suites replace it with a scripted fake (`tests/fake_host.py`), so no test reaches a disk, a
@@ -650,6 +654,10 @@ proof is a real run on a throwaway folder, as above.
 | `stdio_utf8/` | a small library that keeps the tool's output UTF-8 whatever the locale says, with its own suite |
 | `docs/` | `time-machine-bypass.webp`, the status screenshot embedded above |
 | `samples/` | read-only runs to check by hand, with their expected output |
+| `pyproject.toml` | project metadata, Python 3.9+ floor, and lint, type-check, and coverage settings |
+| `CHANGELOG.md` | release history, newest first |
+| `LICENSE` | the GNU AGPL v3 text |
+| `NOTICE` | copyright notice and AGPL-3.0-or-later grant |
 
 ## License
 

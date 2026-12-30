@@ -89,6 +89,26 @@ class DescribeTest(CopyCase):
         text = tmb_volume_copy.describe_copy(self.tmp / "absent", self.dest, None)
         self.assertIn("could not list the entries now", text)
 
+    def test_describe_escapes_terminal_and_bidi_in_prose_and_error(self) -> None:
+        bad_root = Path("/missing/\x1b[31msrc\u202e")
+        bad_dest = Path("/missing/\x1b[32mdst\u202e")
+        with mock.patch.object(
+            tmb_volume_copy,
+            "volume_entries",
+            side_effect=ToolError("cannot list \x1b[33mroot\u202e"),
+        ):
+            text = tmb_volume_copy.describe_copy(bad_root, bad_dest, None)
+        head, detail = text.splitlines()
+        self.assertNotIn("\x1b", head)
+        self.assertNotIn("\u202e", head)
+        self.assertIn("\\x1b[31m", head)
+        self.assertIn("\\x1b[32m", head)
+        self.assertIn("\\u202e", head)
+        self.assertNotIn("\x1b", detail)
+        self.assertNotIn("\u202e", detail)
+        self.assertIn("\\x1b[33m", detail)
+        self.assertIn("\\u202e", detail)
+
 
 class CopyStepTest(CopyCase):
     def test_copies_the_data_and_recreates_the_symlink(self) -> None:

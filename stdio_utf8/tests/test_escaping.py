@@ -137,12 +137,9 @@ class TestEscapingArgumentParser(unittest.TestCase):
         """Parse *argv* with both streams strict; return the exit status, stdout, stderr."""
         out_buffer, out = _strict_stream()
         err_buffer, err = _strict_stream()
-        with (
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            parser.parse_args(argv)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as caught:
+                parser.parse_args(argv)
         return (
             caught.exception.code,
             _written(out_buffer, out),

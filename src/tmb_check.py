@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import stdio_utf8
+
 #: The three levels a check line opens with.
 OK = "ok"
 WARN = "WARN"
@@ -26,5 +28,5 @@ class CheckLine:
 
     def render(self) -> str:
         """The line as printed; a multi-line detail is folded onto one line."""
-        detail = " ".join(self.detail.splitlines())
+        detail = stdio_utf8.spell_unsafe(" ".join(self.detail.splitlines()))
         return f"{self.level} {self.check}: {detail}"

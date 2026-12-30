@@ -49,7 +49,7 @@ FILEVAULT_NOTE = (
     "Note: FileVault is on for the volume holding {path}, but the new volume will "
     "not be encrypted: a volume mounted at boot cannot ask for a password."
 )
-#: The words mdutil uses; "disabled" is checked first because it contains "enabled".
+#: The words mdutil uses to report indexing state; "disabled" is checked first.
 _SPOTLIGHT_OFF = "disabled"
 _SPOTLIGHT_ON = "enabled"
 #: The errors plistlib raises for bytes that are not a plist: its own (a ValueError)

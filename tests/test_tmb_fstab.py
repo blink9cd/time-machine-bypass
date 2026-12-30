@@ -5,6 +5,7 @@ the rewrite runs are answered by the scripted host, which performs them on those
 """
 
 import os
+import posixpath
 import random
 import shlex
 import shutil
@@ -279,6 +280,27 @@ class SharedHelpersTest(_TempCase):
             tmb_fstab.remove_entry("UUID=1 /a apfs rw\nUUID=2 /b apfs rw", Path("/a")),
             "UUID=2 /b apfs rw",
         )
+        # Non-ASCII whitespace inside or trailing a marker path is preserved, not split.
+        for ws in ("\xa0", "\u202f"):
+            for suffix in (f"/a{ws}b", f"/a{ws}"):
+                target = Path(suffix)
+                line = tmb_fstab.render_marker("1", target) + "\n"
+                marker = tmb_fstab.marker_for(line, target)
+                self.assertIsNotNone(marker)
+                assert marker is not None
+                self.assertEqual(marker.path, suffix)
+                self.assertEqual(tmb_fstab.remove_marker(line, target), "")
+        # Non-ASCII whitespace inside field 0 is replaced cleanly by swap_uuid.
+        self.assertEqual(
+            tmb_fstab.swap_uuid("UUID=1\xa0x /a apfs rw\n", Path("/a"), "2"),
+            "UUID=2 /a apfs rw\n",
+        )
+        # Relative paths never match in same_path, including leading backslash on POSIX.
+        self.assertFalse(tmb_fstab.same_path("relative/path", "/relative/path"))
+        self.assertFalse(tmb_fstab.same_path("/relative/path", "relative/path"))
+        with mock.patch.object(tmb_fstab.os, "name", "posix"):
+            with mock.patch.object(tmb_fstab.os.path, "isabs", posixpath.isabs):
+                self.assertFalse(tmb_fstab.same_path(r"\work", "/work"))
 
 
 class IsMountPointTest(_TempCase):
@@ -430,6 +452,7 @@ class ReplaceFstabTest(_TempCase):
         target = self.tmp / "target"
         target.write_bytes(b"secret\n")
         for side in (
+            self.fstab,
             tmb_fstab.backup_path(self.fstab),
             tmb_fstab.staged_path(self.fstab),
         ):

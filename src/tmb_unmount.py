@@ -31,6 +31,7 @@ import shlex
 from pathlib import Path
 from typing import Callable, Optional
 
+import stdio_utf8
 from tmb_errors import ToolError
 from tmb_fstab import is_mount_point
 from tmb_host import COMMAND_TIMEOUT, Host, RunResult, failure_message
@@ -50,6 +51,10 @@ _DISSENTER = re.compile(r"dissented by (.+)")
 _GAVE_UP = (
     "{where} was still busy after {tries} tries over {total:g} s: {holder}. Wait for "
     "it to let go, or quit it, then run the recovery commands below."
+)
+_GAVE_UP_WITH_HINT = (
+    "{where} was still busy after {tries} tries over {total:g} s: {holder}. "
+    "Wait for it to let go, or quit it."
 )
 _HELD_BY = "diskutil says {who} holds it"
 _HELD_UNNAMED = "something holds it open (lsof +D {where} lists what)"
@@ -95,12 +100,13 @@ def _holder(result: RunResult, where: Path) -> str:
     found = _DISSENTER.search(_said(result))
     if found is None:
         return _HELD_UNNAMED.format(where=shlex.quote(str(where)))
-    return _HELD_BY.format(who=found.group(1).strip())
+    return _HELD_BY.format(who=stdio_utf8.spell_unsafe(found.group(1).strip()))
 
 
-def _gave_up(result: RunResult, where: Path) -> ToolError:
+def _gave_up(result: RunResult, where: Path, *, with_hint: bool = False) -> ToolError:
     """The error once every retry was refused: the last refusal, and who held on."""
-    detail = _GAVE_UP.format(
+    template = _GAVE_UP_WITH_HINT if with_hint else _GAVE_UP
+    detail = template.format(
         where=where,
         tries=len(UNMOUNT_RETRY_WAITS) + 1,
         total=sum(UNMOUNT_RETRY_WAITS),
@@ -109,7 +115,7 @@ def _gave_up(result: RunResult, where: Path) -> ToolError:
     return ToolError(f"{failure_message(result)}\n{detail}")
 
 
-def unmount_waiting(host: Host, where: Path) -> None:
+def unmount_waiting(host: Host, where: Path, *, with_hint: bool = False) -> None:
     """Unmount *where*, retrying while it is busy; a ``ToolError`` once it fails.
 
     Each call carries the usual per-command timeout. Every failure is followed by a
@@ -130,7 +136,7 @@ def unmount_waiting(host: Host, where: Path) -> None:
             raise ToolError(failure_message(result))
         wait = next(waits, None)
         if wait is None:
-            raise _gave_up(result, where)
+            raise _gave_up(result, where, with_hint=with_hint)
         host.sleep(wait)
 
 
@@ -150,7 +156,7 @@ def unmount_step(
 
     def act() -> None:
         try:
-            unmount_waiting(host, where)
+            unmount_waiting(host, where, with_hint=hint is not None)
         except ToolError as exc:
             if hint is None:
                 raise

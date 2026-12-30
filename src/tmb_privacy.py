@@ -30,8 +30,10 @@ import errno
 from pathlib import Path
 from typing import Optional, TextIO
 
+import stdio_utf8
 from tmb_errors import ToolError
 from tmb_host import Host
+from tmb_plan import safe_diagnostic
 
 #: Readable only with Full Disk Access, though its mode lets anyone read it.
 TIME_MACHINE_PREFERENCES = Path("/Library/Preferences/com.apple.TimeMachine.plist")
@@ -90,4 +92,6 @@ def check_full_disk_access(
     )
     if apply:
         raise ToolError(message)
-    print(_DRY_RUN_WARNING.format(message=message), file=out)
+    stdio_utf8.print_escaped(
+        safe_diagnostic(_DRY_RUN_WARNING.format(message=message)), out
+    )

@@ -424,7 +424,7 @@ class FailureTest(ApplyFixture):
         self.fake.respond(self.argv("guard"), effect=guard_then_refill, once=True)
         out = self.assert_failed(self.argv("guard"), 3, 4)
         wanted = (
-            f"FAILED at step 4: {self.folder} holds 1 entries written after it "
+            f"FAILED at step 4: {self.folder} holds 1 entry written after it "
             f"was recreated, which the mount would hide: sudo chflags -h nouchg "
             f"{q(self.folder)}, then move them back into {self.aside}, then "
             f"{self.put_back()}"

@@ -28,15 +28,6 @@ class _DoctorCase(unittest.TestCase):
         real_uid = os.lstat(self.folder).st_uid
         if real_uid == 0:
             uid = 501
-
-            class _OwnedStat:
-                def __init__(self, inner: os.stat_result, owner: int) -> None:
-                    self._inner = inner
-                    self.st_uid = owner
-
-                def __getattr__(self, name: str) -> object:
-                    return getattr(self._inner, name)
-
             for fn_name in ("stat", "lstat"):
                 real_fn = getattr(os, fn_name)
 
@@ -45,8 +36,8 @@ class _DoctorCase(unittest.TestCase):
                     *args: object,
                     _fn: object = real_fn,
                     **kwargs: object,
-                ) -> object:
-                    return _OwnedStat(_fn(path, *args, **kwargs), uid)  # type: ignore[operator]
+                ) -> fake_host.OwnedStat:
+                    return fake_host.owned_stat(_fn(path, *args, **kwargs), uid)  # type: ignore[operator]
 
                 patcher = mock.patch.object(tmb_doctor.os, fn_name, _wrap)
                 patcher.start()
@@ -103,7 +94,8 @@ class DoctorPreflightTest(_DoctorCase):
         code, out, _err = self._run()
         self.assertEqual(code, EXIT_FAIL)
         self.assertIn("FAIL mdutil:", out)
-        self.assertIn("PATH", out)
+        self.assertIn("/usr/bin/mdutil", out)
+        self.assertIn("not found or not executable", out)
 
     def test_missing_full_disk_access_fails_with_terminal_app_hint(self) -> None:
         self.fake.probe_error = PermissionError(errno.EPERM, "Operation not permitted")
@@ -150,12 +142,33 @@ class DoctorPreflightTest(_DoctorCase):
         self.assertIn("APFS", out3)
 
     def test_a_folder_setup_would_refuse_is_not_called_ready(self) -> None:
-        self.fake = fake_host.FakeHost(self.tmp, uid=os.lstat(self.folder).st_uid + 1)
+        self.fake = fake_host.FakeHost(self.tmp, uid=self.fake.getuid() + 1)
         self.fake.respond_info(self.folder, mount_point="/")
         code, out, _err = self._run("--path", str(self.folder))
         self.assertEqual(code, EXIT_FAIL)
         self.assertIn("FAIL target path:", out)
         self.assertIn("not owned by you", out)
+
+    def test_target_path_lstat_permission_error_is_reported_not_missing(self) -> None:
+        with mock.patch.object(
+            tmb_doctor.os, "lstat", side_effect=PermissionError(13, "denied")
+        ):
+            code, out, _err = self._run("--path", str(self.folder))
+        self.assertEqual(code, EXIT_FAIL)
+        self.assertIn("FAIL target path:", out)
+        self.assertIn("could not inspect", out)
+        self.assertNotIn("does not exist", out)
+
+    def test_target_path_mount_check_os_error_is_reported(self) -> None:
+        with mock.patch.object(
+            tmb_doctor.tmb_fstab,
+            "is_mount_point",
+            side_effect=PermissionError(13, "stat failed"),
+        ):
+            code, out, _err = self._run("--path", str(self.folder))
+        self.assertEqual(code, EXIT_FAIL)
+        self.assertIn("FAIL target path:", out)
+        self.assertIn("could not check mount state", out)
 
     def test_a_folder_already_mounted_warns_and_points_to_status(self) -> None:
         self.fake.mount(self.folder)
@@ -177,9 +190,6 @@ class DoctorPreflightTest(_DoctorCase):
         code, _out, err = self._run("--apply")
         self.assertEqual(code, EXIT_USAGE)
         self.assertIn("--apply", err)
-
-    def test_module_exposes_run_doctor(self) -> None:
-        self.assertTrue(callable(tmb_doctor.run_doctor))
 
 
 if __name__ == "__main__":

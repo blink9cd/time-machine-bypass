@@ -23,6 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Optional, TextIO
 
+import stdio_utf8
 import tmb_commands
 import tmb_fstab
 import tmb_guard
@@ -207,7 +208,7 @@ def run_status(opts: Options, host: Host, out: TextIO) -> int:
     text = tmb_fstab.read_fstab(host, opts.fstab)
     entry = tmb_fstab.entry_for(text, opts.path)
     if entry is None:
-        print(_not_configured(opts).render(), file=out)
+        stdio_utf8.print_escaped(_not_configured(opts).render(), out)
         return EXIT_USAGE
     lines = [
         CheckLine(OK, FSTAB_LINE, f"{entry.spec} at {opts.path}"),
@@ -215,5 +216,5 @@ def run_status(opts: Options, host: Host, out: TextIO) -> int:
         _retired_check(text, opts.path, opts.fstab),
     ]
     for line in lines:
-        print(line.render(), file=out)
+        stdio_utf8.print_escaped(line.render(), out)
     return EXIT_OK if all(line.level == OK for line in lines) else EXIT_FAIL

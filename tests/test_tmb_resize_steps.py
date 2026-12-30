@@ -273,7 +273,7 @@ class ResizeConfirmTest(ResizeCase):
     def test_a_mode_that_did_not_change(self) -> None:
         job = tmb_resize.validate_resize(self.options(apply=True), self.fake)
         other = dataclasses.replace(job, mode=0o750)
-        self.ignore(["sudo", "chmod", "750", str(self.temp)])
+        self.ignore(["sudo", "chmod", "0750", str(self.temp)])
         out = io.StringIO()
         code = tmb_plan.run_plan(tmb_resize.plan_resize(other, self.fake), True, out)
         self.assertEqual(code, EXIT_FAIL)
@@ -348,7 +348,11 @@ class ResizeConfirmTest(ResizeCase):
         self._fails_at(14, "still mounted")
 
     def test_the_wrong_volume_at_the_folder_after_mounting(self) -> None:
-        self.ignore(self.step_argvs()["mount path"])
+        self.fake.respond(
+            self.step_argvs()["mount path"],
+            once=True,
+            effect=self.fake.mount_effect(self.path),
+        )
         self._fails_at(15, OTHER, NEW)
 
     def test_an_fstab_rewrite_that_did_not_take(self) -> None:

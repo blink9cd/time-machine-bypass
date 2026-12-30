@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
+import stdio_utf8
 import tmb_commands
 import tmb_fstab
 import tmb_guard
@@ -45,6 +46,7 @@ import tmb_macos
 import tmb_privacy
 import tmb_unmount
 from tmb_errors import EXIT_OK, ToolError
+from tmb_fstab_steps import fstab_step
 from tmb_host import COMMAND_TIMEOUT, Host
 from tmb_options import Options
 from tmb_plan import (
@@ -55,6 +57,7 @@ from tmb_plan import (
     comment_text,
     render,
     run_plan,
+    safe_diagnostic,
 )
 from tmb_size import SPACE_MARGIN, format_size
 from tmb_volume_copy import copy_step, require_same_data
@@ -77,8 +80,6 @@ DONE_NOTE = (
     "{path} is a plain folder again, and Spotlight and Time Machine now follow the "
     "parent volume's settings."
 )
-#: The fstab rewrite's commands, shown as one line that stops at the first failure.
-_COMMAND_JOIN = " && "
 #: Printed before the steps, dry run or not.
 _QUIT_WRITERS = (
     "Quit anything that writes to {path} first: whatever it writes once the copy "
@@ -97,9 +98,9 @@ _MARKER_GO = (
     "volume, is not copied: it goes with the volume, and Spotlight then treats {path} "
     "as the parent volume says."
 )
-#: Follows a refused unmount: the usual cause, and how to find it.
+#: Follows a refused unmount: the usual cause, and how to proceed.
 _BUSY_HINT = (
-    "Something has {path} open: quit it (lsof +D {path} lists what), then run the "
+    "Something has {path} open: quit it, then run the "
     "recovery commands below and teardown again."
 )
 #: The last step's failure: the folder is restored, yet Time Machine skips it.
@@ -221,6 +222,7 @@ def validate(opts: Options, host: Host) -> Teardown:
     restore = path.parent / f".{path.name}{RESTORE_INFIX}{stamp}"
     _require_free(restore)
     hidden = path.with_name(f"{path.name}{HIDDEN_INFIX}{stamp}")
+    _require_free(hidden)
     mode = stat.S_IMODE(os.stat(path).st_mode)
     return Teardown(
         path, opts.fstab, uuid, data, restore, hidden, mode, private, marker
@@ -348,14 +350,18 @@ def _uncovered_step(plan: Teardown, out: TextIO) -> Step:
             return
         _rename_into(plan.path, plan.hidden)
         undo.set(render(["mv", str(plan.hidden), str(plan.path)]))
-        print(
-            f"     {plan.path} held data written while the volume was not mounted: "
-            f"moved it to {plan.hidden}",
-            file=out,
+        stdio_utf8.print_escaped(
+            safe_diagnostic(
+                f"     {plan.path} held data written while the volume was not mounted: "
+                f"moved it to {plan.hidden}"
+            ),
+            out,
         )
 
+    shown_path = stdio_utf8.spell_unsafe(str(plan.path))
+    shown_hidden = stdio_utf8.spell_unsafe(str(plan.hidden))
     return Step(
-        f"rmdir {plan.path} (or move it to {plan.hidden} if not empty)",
+        f"rmdir {shown_path} (or move it to {shown_hidden} if not empty)",
         clear,
         recover=undo.text,
     )
@@ -375,36 +381,14 @@ def _restore_step(host: Host, plan: Teardown) -> Step:
     )
 
 
-def _confirm_fstab_removed(host: Host, plan: Teardown) -> None:
-    """Verify *plan.fstab* no longer mounts a volume at *plan.path*."""
-    if (
-        tmb_fstab.entry_for(tmb_fstab.read_fstab(host, plan.fstab), plan.path)
-        is not None
-    ):
-        raise ToolError(f"{plan.fstab} still has a line for {plan.path}")
-
-
 def _fstab_step(host: Host, plan: Teardown) -> Step:
     """Step 7: remove the folder's fstab line, and read the fstab back without it."""
-
-    def remove() -> None:
-        text = tmb_fstab.read_fstab(host, plan.fstab)
-        tmb_fstab.replace_fstab(
-            host, plan.fstab, tmb_fstab.remove_entry(text, plan.path)
-        )
-        confirmed(lambda: _confirm_fstab_removed(host, plan))
-
-    commands = tmb_fstab.describe_rewrite(plan.fstab, backup=True)
-    return Step(
-        f"remove the fstab line for {plan.path}: {_COMMAND_JOIN.join(commands)}",
-        remove,
-        recover=[
-            "sudo",
-            "cp",
-            "--",
-            str(tmb_fstab.backup_path(plan.fstab)),
-            str(plan.fstab),
-        ],
+    return fstab_step(
+        host,
+        plan.fstab,
+        f"remove the fstab line for {plan.path}",
+        edit=lambda text: tmb_fstab.remove_entry(text, plan.path),
+        took=lambda text: tmb_fstab.entry_for(text, plan.path) is None,
     )
 
 
@@ -484,15 +468,21 @@ def run_teardown(opts: Options, host: Host, out: TextIO) -> int:
     tmb_privacy.check_full_disk_access(
         host, tmb_privacy.INCLUDE_COMMAND, apply=opts.apply, out=out
     )
-    print(_describe(plan), file=out)
-    print(_QUIT_WRITERS.format(path=plan.path), file=out)
+    stdio_utf8.print_escaped(safe_diagnostic(_describe(plan)), out)
+    stdio_utf8.print_escaped(safe_diagnostic(_QUIT_WRITERS.format(path=plan.path)), out)
     if plan.private:
-        print(
-            _PRIVATE_GO.format(names=", ".join(plan.private), path=plan.path), file=out
+        stdio_utf8.print_escaped(
+            safe_diagnostic(
+                _PRIVATE_GO.format(names=", ".join(plan.private), path=plan.path)
+            ),
+            out,
         )
     if plan.marker:
-        print(_MARKER_GO.format(marker=NEVER_INDEX, path=plan.path), file=out)
+        stdio_utf8.print_escaped(
+            safe_diagnostic(_MARKER_GO.format(marker=NEVER_INDEX, path=plan.path)),
+            out,
+        )
     code = run_plan(build_steps(host, plan, out), opts.apply, out)
     if opts.apply and code == EXIT_OK:
-        print(DONE_NOTE.format(path=plan.path), file=out)
+        stdio_utf8.print_escaped(safe_diagnostic(DONE_NOTE.format(path=plan.path)), out)
     return code

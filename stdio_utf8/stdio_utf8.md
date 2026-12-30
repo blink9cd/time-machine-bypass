@@ -207,10 +207,12 @@ proc = subprocess.run(
 )
 ```
 
-This tool does run child processes (`diskutil`, `tmutil`, `mdutil`, `ditto`), but it captures
-their output as bytes and decodes it itself, as UTF-8 with a bad byte replaced: the same policy
-`ENCODING` and `CAPTURE_ERRORS` name, applied at its one host seam rather than through this
-library. It prints a child's text only inside an error message, which goes to stderr.
+This tool does run child processes (`diskutil`, `tmutil`, `mdutil`, `ditto`, `stat`, `plutil`,
+`sudo`, and file utilities), capturing their output as bytes and decoding it as UTF-8 with a bad
+byte replaced: the same policy `ENCODING` and `CAPTURE_ERRORS` name, applied at its one host seam
+rather than through this library. Human-facing lines written to stdout and stderr (including child
+error text in `status`, `doctor`, and plan failures) go through `print_escaped` so a lone surrogate
+cannot raise on a strict UTF-8 stream.
 
 ## Tests
 

@@ -42,6 +42,7 @@ import tmb_cleanup_aside  # noqa: E402 - import follows the sys.path bootstrap a
 import tmb_doctor  # noqa: E402 - import follows the sys.path bootstrap above
 import tmb_guard_mode  # noqa: E402 - import follows the sys.path bootstrap above
 import tmb_host  # noqa: E402 - import follows the sys.path bootstrap above
+import tmb_plan  # noqa: E402 - import follows the sys.path bootstrap above
 import tmb_resize  # noqa: E402 - import follows the sys.path bootstrap above
 import tmb_setup  # noqa: E402 - import follows the sys.path bootstrap above
 import tmb_size  # noqa: E402 - import follows the sys.path bootstrap above
@@ -58,8 +59,8 @@ from tmb_options import (  # noqa: E402 - follows the bootstrap above
     validate_volume_name,
 )
 
-#: How diagnostics name this tool on stderr: the file's own name, so a rename carries it.
-PROG = Path(__file__).stem
+#: How diagnostics name this tool on stderr: argv[0]'s basename, matching argparse.
+PROG = os.path.basename(sys.argv[0]) or Path(__file__).name
 #: The one platform this tool runs on.
 _DARWIN = "darwin"
 _ROOT_UID = 0
@@ -72,8 +73,9 @@ _FINISH_MODE = "resize"
 _READ_ONLY_MODES = ("status", "doctor")
 _STATUS_MODE = "status"
 _DOCTOR_MODE = "doctor"
-#: The namespace attribute --warn-percent is stored under, and the suffix of the flag
-#: recording that an option was given (see ``_StoreGiven``).
+#: The namespace attributes of defaulted options that do not apply to every mode,
+#: and the suffix of the flag recording that an option was given (see ``_StoreGiven``).
+_FSTAB_DEST = "fstab"
 _WARN_PERCENT_DEST = "warn_percent"
 _GIVEN_SUFFIX = "_given"
 
@@ -95,8 +97,8 @@ MODES: dict[str, ModeHandler] = {
 _EPILOG = (
     "Prerequisites: macOS, with the folder on an APFS volume; run as yourself, not "
     "as root: the steps that need root run through sudo, which prompts on this "
-    "terminal. The terminal app needs Full Disk Access: an applied setup, resize "
-    "or teardown checks for it and refuses to start without it. "
+    "terminal. The terminal app needs Full Disk Access: an applied setup, resize, "
+    "resize --finish, or teardown checks for it and refuses to start without it. "
     "The modes that change something only print their numbered steps unless --apply "
     "is given; status and doctor never change anything. Exit codes: 0 = every check "
     "passed, or every step was printed or completed; 1 = a status check "
@@ -147,6 +149,13 @@ class _StoreGiven(argparse.Action):
         setattr(namespace, _given(self.dest), True)
 
 
+def _path_type(text: str) -> Path:
+    """Read --path for argparse, refusing an empty string."""
+    if not text:
+        raise argparse.ArgumentTypeError("path cannot be empty")
+    return Path(text)
+
+
 def _quota_type(text: str) -> int:
     """Read --quota for argparse."""
     try:
@@ -171,7 +180,7 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mode", required=True, choices=MODE_NAMES, help="What to do.")
     parser.add_argument(
         "--path",
-        type=Path,
+        type=_path_type,
         help="The folder (required for all modes except doctor); resolved through "
         "symlinks, as the fstab and the mount see it.",
     )
@@ -189,7 +198,8 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
         "--fstab",
         type=Path,
         default=DEFAULT_FSTAB,
-        help="The fstab read and, with --apply, rewritten.",
+        action=_StoreGiven,
+        help="all except doctor: the fstab read and, with --apply, rewritten.",
     )
     parser.add_argument(
         "--warn-percent",
@@ -198,9 +208,11 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
         action=_StoreGiven,
         help="status: use of the quota at or above this percentage needs attention.",
     )
-    # False unless --warn-percent is on the command line, so a value given to another
-    # mode can be refused even though the option always has its default.
-    parser.set_defaults(**{_given(_WARN_PERCENT_DEST): False})
+    # False unless given on the command line, so a value passed to an inapplicable
+    # mode can be refused even though each option always has its default.
+    parser.set_defaults(
+        **{_given(_FSTAB_DEST): False, _given(_WARN_PERCENT_DEST): False}
+    )
     # The flags default to None, not False, so --help stamps no default on them,
     # as it stamps none on --quota or --name; _options_from turns them into bools.
     parser.add_argument(
@@ -262,6 +274,8 @@ def _mode_conflict(args: argparse.Namespace) -> Optional[str]:
             return f"--name: {name_error}"
     if args.no_guard and args.mode != _NO_GUARD_MODE:
         return f"--no-guard applies only to --mode {_NO_GUARD_MODE}"
+    if getattr(args, _given(_FSTAB_DEST)) and args.mode == _DOCTOR_MODE:
+        return f"--fstab does not apply to --mode {_DOCTOR_MODE}"
     if getattr(args, _given(_WARN_PERCENT_DEST)) and args.mode != _STATUS_MODE:
         return f"--warn-percent applies only to --mode {_STATUS_MODE}"
     if args.apply and args.mode in _READ_ONLY_MODES:
@@ -330,7 +344,9 @@ def main(argv: Optional[Sequence[str]] = None, host: Optional[Host] = None) -> i
     if opts.mode != _DOCTOR_MODE:
         reason = refusal(machine)
         if reason is not None:
-            stdio_utf8.print_escaped(f"{PROG}: {reason}", sys.stderr)
+            stdio_utf8.print_escaped(
+                tmb_plan.safe_diagnostic(f"{PROG}: {reason}"), sys.stderr
+            )
             return EXIT_USAGE
     try:
         return MODES[opts.mode](opts, machine, sys.stdout)
@@ -338,7 +354,7 @@ def main(argv: Optional[Sequence[str]] = None, host: Optional[Host] = None) -> i
     # listing) is the machine saying no, not a defect, so it gets one line rather
     # than a traceback. Anything else is a defect and keeps its traceback.
     except (ToolError, OSError) as exc:
-        stdio_utf8.print_escaped(f"{PROG}: {exc}", sys.stderr)
+        stdio_utf8.print_escaped(tmb_plan.safe_diagnostic(f"{PROG}: {exc}"), sys.stderr)
         return EXIT_USAGE
 
 

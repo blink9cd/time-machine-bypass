@@ -13,6 +13,7 @@ and ``UnscriptedCommand``; ``src/`` is on ``sys.path`` (the tests package puts i
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 
@@ -86,3 +87,21 @@ class ScriptedReplies:
         if best.once:
             self._replies.remove(best)
         return best
+
+
+class OwnedStat:
+    """Wrap an ``os.stat_result`` with a synthetic ``st_uid`` while keeping platform fields."""
+
+    def __init__(self, inner: os.stat_result, uid: int) -> None:
+        """Keep *inner* intact and override only ``st_uid``."""
+        self._inner = inner
+        self.st_uid = uid
+
+    def __getattr__(self, name: str) -> object:
+        """Delegate every other stat attribute to *inner*."""
+        return getattr(self._inner, name)
+
+
+def owned_stat(inner: os.stat_result, uid: int) -> OwnedStat:
+    """Return a view of *inner* whose ``st_uid`` is *uid*."""
+    return OwnedStat(inner, uid)

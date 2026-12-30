@@ -45,7 +45,7 @@ MARKER_PREFIX = "# time_machine_bypass: retired UUID="
 _FORMER_MARKER_PREFIX = "# apfs_tm_snapfree: retired UUID="
 _MARKER_RE = re.compile(
     f"(?:{re.escape(MARKER_PREFIX)}|{re.escape(_FORMER_MARKER_PREFIX)})"
-    r"(\S+) for (\S+)\s*"
+    r"([^ \t\r\n]+) for ([^ \t\r\n]+)[ \t]*"
 )
 #: fstab writes a character inside a field as a backslash and three octal digits.
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
@@ -60,7 +60,7 @@ _SPEC_PREFIX = "UUID="
 #: A mount line has at least a spec and a mount point.
 _MIN_FIELDS = 2
 #: The first field of a line, kept apart from the whitespace before it.
-_FIRST_FIELD = re.compile(r"^(\s*)\S+")
+_FIRST_FIELD = re.compile(r"^([ \t]*)[^ \t]+")
 
 
 @dataclass(frozen=True)
@@ -145,11 +145,23 @@ def parse_entries(text: str) -> list[FstabEntry]:
     return [entry for entry in entries if entry is not None]
 
 
+def _is_abs_path(text: str) -> bool:
+    """Whether *text* is an absolute POSIX or native path."""
+    return (
+        text.startswith("/")
+        or (os.name == "nt" and text.startswith("\\"))
+        or os.path.isabs(text)
+    )
+
+
 def same_path(first: str, second: str | Path) -> bool:
-    """Whether two paths name one place once symlinks and trailing slashes resolve."""
-    if "\x00" in first or "\x00" in str(second):
+    """Whether two absolute paths name one place once symlinks and trailing slashes resolve."""
+    second_text = os.fspath(second)
+    if "\x00" in first or "\x00" in second_text:
         return False
-    return os.path.realpath(first) == os.path.realpath(second)
+    if not _is_abs_path(first) or not _is_abs_path(second_text):
+        return False
+    return os.path.realpath(first) == os.path.realpath(second_text)
 
 
 def entry_for(text: str, path: Path) -> Optional[FstabEntry]:
@@ -208,7 +220,7 @@ def render_marker(uuid: str, path: Path) -> str:
 
 def _line_marker(line: str) -> Optional[RetiredMarker]:
     """The marker *line* holds, or None."""
-    match = _MARKER_RE.fullmatch(line.strip())
+    match = _MARKER_RE.fullmatch(line.strip(" \t\n"))
     if match is None:
         return None
     return RetiredMarker(match.group(1), decode_field(match.group(2)))
@@ -361,6 +373,7 @@ def replace_fstab(host: Host, path: Path, text: str) -> None:
     The temporary file is removed whether or not the commands succeed. A failure raises
     ``ToolError`` and leaves the fstab as it was, or as the backup shows it was.
     """
+    _refuse_symlink(path)
     _refuse_symlink(backup_path(path))
     _refuse_symlink(staged_path(path))
     backup = _exists(host, path)

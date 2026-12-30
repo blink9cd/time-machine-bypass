@@ -16,9 +16,9 @@ library only, and safe on Python 3.9.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -67,17 +67,13 @@ MACOS_SYSTEM_TOOLS: Mapping[str, str] = MappingProxyType(
         "cp": "/bin/cp",
         "diskutil": "/usr/sbin/diskutil",
         "ditto": "/usr/bin/ditto",
-        "hdiutil": "/usr/bin/hdiutil",
         "install": "/usr/bin/install",
         "mdutil": "/usr/bin/mdutil",
-        "mount": "/sbin/mount",
         "mv": "/bin/mv",
         "plutil": "/usr/bin/plutil",
-        "rm": "/bin/rm",
         "stat": "/usr/bin/stat",
         "sudo": "/usr/bin/sudo",
         "tmutil": "/usr/bin/tmutil",
-        "umount": "/sbin/umount",
     }
 )
 
@@ -155,8 +151,8 @@ class Host(Protocol):
     def sleep(self, seconds: float) -> None:
         """Wait *seconds*: the one pause, taken only between retries."""
 
-    def which(self, name: str) -> Optional[str]:
-        """Locate executable *name* on PATH, or None when absent."""
+    def is_executable(self, path: Path) -> bool:
+        """Whether *path* exists as an executable regular file."""
 
 
 def format_argv(argv: Sequence[str]) -> str:
@@ -229,8 +225,9 @@ class RealHost:
         return int(getattr(os.lstat(path), "st_flags", 0))
 
     def read_text(self, path: Path) -> str:
-        """Read *path* as UTF-8."""
-        return path.read_text(encoding=_ENCODING)
+        """Read *path* as UTF-8, preserving raw line endings."""
+        with path.open("r", encoding=_ENCODING, newline="") as stream:
+            return stream.read()
 
     def write_temp(self, text: str) -> Path:
         """Write *text* to a fresh file in ``temp_dir`` that only this user can read.
@@ -241,9 +238,21 @@ class RealHost:
         handle, name = tempfile.mkstemp(
             prefix="time_machine_bypass-", suffix=".txt", dir=self.temp_dir
         )
-        with os.fdopen(handle, "w", encoding=_ENCODING, newline="\n") as stream:
-            stream.write(text)
-        return Path(name)
+        path = Path(name)
+        try:
+            try:
+                stream = os.fdopen(handle, "w", encoding=_ENCODING, newline="\n")
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.close(handle)
+                raise
+            with stream:
+                stream.write(text)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                path.unlink()
+            raise
+        return path
 
     def getuid(self) -> int:  # pragma: only-on posix
         """``os.getuid()``."""
@@ -278,9 +287,18 @@ class RealHost:
         """``time.sleep(seconds)``."""
         time.sleep(seconds)
 
-    def which(self, name: str) -> Optional[str]:
-        """``shutil.which(name)``."""
-        return shutil.which(name)
+    def is_executable(self, path: Path) -> bool:
+        """Whether *path* exists as an executable file."""
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _reap(process: subprocess.Popen[bytes]) -> str:
+    """Wait up to ``_STOP_GRACE`` to reap *process*; return a note if it survived."""
+    try:
+        process.wait(timeout=_STOP_GRACE)
+        return ""
+    except subprocess.TimeoutExpired:
+        return f"; it did not exit even after SIGKILL (pid {process.pid})"
 
 
 def _stop(process: subprocess.Popen[bytes]) -> str:
@@ -294,17 +312,20 @@ def _stop(process: subprocess.Popen[bytes]) -> str:
     holding them cannot hold this call. Returns a note for the timeout error: empty when
     the child was reaped, else a sentence saying it may still be running.
     """
-    process.terminate()
     try:
-        process.wait(timeout=_STOP_GRACE)
-        return ""
-    except subprocess.TimeoutExpired:
-        process.kill()
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            return _reap(process)
         try:
             process.wait(timeout=_STOP_GRACE)
             return ""
         except subprocess.TimeoutExpired:
-            return f"; it did not exit even after SIGKILL (pid {process.pid})"
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            return _reap(process)
     finally:
         for stream in filter(None, (process.stdout, process.stderr)):
             stream.close()

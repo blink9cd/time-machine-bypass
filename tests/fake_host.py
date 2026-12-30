@@ -73,8 +73,10 @@ from typing import Any, Optional, Sequence
 import tmb_macos
 from tmb_host import RunResult
 from tests.fake_replies import Effect as Effect
+from tests.fake_replies import OwnedStat as OwnedStat
 from tests.fake_replies import ScriptedReplies
 from tests.fake_replies import UnscriptedCommand as UnscriptedCommand
+from tests.fake_replies import owned_stat as owned_stat
 
 #: Obvious fakes: RFC 4122 version-4 shaped, all zeros but the last digits.
 FAKE_UUID_1 = "00000000-0000-4000-8000-000000000001"
@@ -209,8 +211,9 @@ class FakeHost(ScriptedReplies):
     # -- files, identity, clock -------------------------------------------------------
 
     def read_text(self, path: Path) -> str:
-        """The real file's text; a test keeps it in its own temporary folder."""
-        return path.read_text(encoding="utf-8")
+        """The real file's text, preserving raw line endings."""
+        with path.open("r", encoding="utf-8", newline="") as stream:
+            return stream.read()
 
     def write_temp(self, text: str) -> Path:
         """Write *text* to a new file in the temporary folder and record it."""
@@ -228,11 +231,9 @@ class FakeHost(ScriptedReplies):
         """The configured group ID."""
         return self._gid
 
-    def which(self, name: str) -> Optional[str]:
-        """Return a fake binary path if *name* is in ``self.binaries``."""
-        if name in self.binaries:
-            return f"/usr/sbin/{name}"
-        return None
+    def is_executable(self, path: Path) -> bool:
+        """Whether *path* (by basename or POSIX path) is in ``self.binaries``."""
+        return path.name in self.binaries or path.as_posix() in self.binaries
 
     def now(self) -> str:
         """The configured stamp."""

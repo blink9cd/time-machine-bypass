@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, TextIO
 
+import stdio_utf8
 import tmb_macos
 import tmb_privacy
 import tmb_resize_confirm
@@ -59,6 +60,7 @@ from tmb_plan import (
     command_step,
     render,
     run_plan,
+    safe_diagnostic,
 )
 from tmb_size import SPACE_MARGIN, format_size, quota_arg
 from tmb_volume_copy import copy_step
@@ -239,6 +241,8 @@ def _mount_step(
     """
 
     def mounted() -> None:
+        if not is_mount_point(where, host.device_of):
+            raise ToolError(f"{where} is not mounted after diskutil mount")
         found = tmb_macos.volume_info(host, where).volume_uuid
         if found != uuid.get():
             raise ToolError(f"{where} shows volume {found}, not {uuid.get()}")
@@ -336,7 +340,7 @@ def _settings_steps(job: ResizeJob, host: Host, uuid: Slot) -> list[Step]:
         ),
         command_step(
             host,
-            ["sudo", "chmod", f"{job.mode:o}", where],
+            ["sudo", "chmod", f"{job.mode:04o}", where],
             COMMAND_TIMEOUT,
             confirm=tmb_resize_confirm.moded(temp, job.mode),
         ),
@@ -431,10 +435,10 @@ def _swap_steps(
     # --finish may automount it under /Volumes; --finish refuses that and says how
     # to unmount it, so the line says so rather than promising it stays unmounted.
     report = (
-        f"keep the old volume {old}, its data intact, until the new one is checked; "
-        "it has no fstab line, so a restart may mount it under /Volumes, and "
-        "--finish then prints the command to unmount it; delete it with: "
-        f"{finish_command(job.path, job.fstab)}"
+        f"keep the old volume {stdio_utf8.spell_unsafe(old)}, its data intact, "
+        "until the new one is checked; it has no fstab line, so a restart may mount "
+        "it under /Volumes, and --finish then prints the command to unmount it; "
+        f"delete it with: {finish_command(job.path, job.fstab)}"
     )
     return [
         _unmount_folder_step(job, host, data),
@@ -461,23 +465,19 @@ def plan_resize(job: ResizeJob, host: Host) -> list[Step]:
 
 def _print_notes(job: ResizeJob, out: TextIO) -> None:
     """What the resize does, what to quit first, and the FileVault caveat if it applies."""
-    print(
+    notes = [
         f"Resize {job.path}: copy volume {job.old_uuid} ({format_size(job.in_use)} in "
         f"use) onto a new volume {job.new_name} with a {format_size(job.quota)} quota "
         f"in {job.container}.",
-        file=out,
-    )
-    print(
         f"Quit anything that writes to {job.path} first: whatever it writes once the "
         "copy starts stays on the old volume.",
-        file=out,
-    )
+    ]
     if job.private:
-        print(
-            _PRIVATE_STAY.format(names=", ".join(job.private), path=job.path), file=out
-        )
+        notes.append(_PRIVATE_STAY.format(names=", ".join(job.private), path=job.path))
     if job.filevault:
-        print(tmb_macos.FILEVAULT_NOTE.format(path=job.path.parent), file=out)
+        notes.append(tmb_macos.FILEVAULT_NOTE.format(path=job.path.parent))
+    for note in notes:
+        stdio_utf8.print_escaped(safe_diagnostic(note), out)
 
 
 def run_resize(opts: Options, host: Host, out: TextIO) -> int:

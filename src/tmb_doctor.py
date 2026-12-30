@@ -15,7 +15,9 @@ import stat
 from pathlib import Path
 from typing import TextIO
 
+import stdio_utf8
 import tmb_fstab
+import tmb_host
 import tmb_macos
 import tmb_privacy
 from tmb_check import FAIL, OK, WARN, CheckLine
@@ -67,18 +69,19 @@ def _user_check(host: Host) -> CheckLine:
 
 
 def _tool_checks(host: Host) -> list[CheckLine]:
-    """Verify required macOS disk/Time Machine binaries are on PATH."""
+    """Verify required macOS disk/Time Machine binaries exist at their pinned paths."""
     lines: list[CheckLine] = []
     for name in _REQUIRED_TOOLS:
-        found = host.which(name)
-        if found is not None:
-            lines.append(CheckLine(OK, name, found))
+        pinned = tmb_host.MACOS_SYSTEM_TOOLS[name]
+        if host.is_executable(Path(pinned)):
+            lines.append(CheckLine(OK, name, pinned))
         else:
             lines.append(
                 CheckLine(
                     FAIL,
                     name,
-                    f"{name} not found on PATH; ensure /usr/sbin and /usr/bin are on PATH",
+                    f"{pinned} not found or not executable; "
+                    "verify macOS system tools are intact",
                 )
             )
     return lines
@@ -110,16 +113,25 @@ def _fda_check(host: Host) -> CheckLine:
 
 def _path_check(host: Host, path: Path) -> CheckLine:
     """Verify optional ``--path`` exists, is a folder, and lives on an APFS volume."""
-    if not os.path.lexists(path):
+    try:
+        info_stat = os.lstat(path)
+    except FileNotFoundError:
         return CheckLine(
             FAIL, "target path", f"{path} does not exist; pass an existing folder path"
         )
-    info_stat = os.lstat(path)
+    except OSError as exc:
+        return CheckLine(FAIL, "target path", f"could not inspect {path}: {exc}")
     if not stat.S_ISDIR(info_stat.st_mode):
         return CheckLine(
             FAIL, "target path", f"{path} is not a folder; pass a directory path"
         )
-    if tmb_fstab.is_mount_point(path, host.device_of):
+    try:
+        mounted = tmb_fstab.is_mount_point(path, host.device_of)
+    except OSError as exc:
+        return CheckLine(
+            FAIL, "target path", f"could not check mount state of {path}: {exc}"
+        )
+    if mounted:
         return CheckLine(
             WARN,
             "target path",
@@ -159,5 +171,5 @@ def run_doctor(opts: Options, host: Host, out: TextIO) -> int:
         if opts.path_given:
             lines.append(_path_check(host, opts.path))
     for line in lines:
-        print(line.render(), file=out)
+        stdio_utf8.print_escaped(line.render(), out)
     return EXIT_FAIL if any(line.level == FAIL for line in lines) else EXIT_OK

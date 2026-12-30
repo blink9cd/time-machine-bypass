@@ -14,9 +14,10 @@ import time
 import unittest
 from pathlib import Path
 from types import MappingProxyType
-from typing import cast
+from typing import Optional, cast
 from unittest import mock
 
+import tmb_fstab
 import tmb_host
 from tmb_errors import ToolError
 from tests import fake_host
@@ -274,6 +275,46 @@ class RealHostTest(unittest.TestCase):
         if sys.platform != "win32":
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+    def test_write_temp_unlinks_temp_file_when_write_fails(self) -> None:
+        real_fdopen = os.fdopen
+
+        def failing_stream(fd: int, *args: object, **kwargs: object) -> mock.MagicMock:
+            real_stream = real_fdopen(fd, *args, **kwargs)  # type: ignore[call-overload]
+            wrapped = mock.MagicMock()
+            wrapped.__enter__.return_value = wrapped
+            wrapped.__exit__.side_effect = lambda *_exc: real_stream.close() and False
+            wrapped.write.side_effect = OSError("disk full")
+            return wrapped
+
+        with mock.patch.object(tmb_host.os, "fdopen", side_effect=failing_stream):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.host.write_temp("line one\n")
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_write_temp_closes_fd_and_unlinks_when_fdopen_fails(self) -> None:
+        fds: list[int] = []
+        real_mkstemp = tempfile.mkstemp
+
+        def spy_mkstemp(
+            prefix: str = "", suffix: str = "", dir: Optional[Path] = None
+        ) -> tuple[int, str]:
+            fd, name = real_mkstemp(prefix=prefix, suffix=suffix, dir=dir)
+            fds.append(fd)
+            return fd, name
+
+        with mock.patch.object(tmb_host.tempfile, "mkstemp", side_effect=spy_mkstemp):
+            with mock.patch.object(
+                tmb_host.os, "fdopen", side_effect=OSError("bad descriptor")
+            ):
+                with mock.patch.object(
+                    tmb_host.os, "close", wraps=os.close
+                ) as close_spy:
+                    with self.assertRaisesRegex(OSError, "bad descriptor"):
+                        self.host.write_temp("line one\n")
+        self.assertEqual(len(fds), 1)
+        close_spy.assert_called_once_with(fds[0])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
     def test_ids_and_platform_are_the_processes_own(self) -> None:
         if sys.platform == "win32":  # pragma: only-on win32
             self.skipTest("user and group IDs exist only on a POSIX system")
@@ -309,11 +350,49 @@ class RealHostTest(unittest.TestCase):
             self.host.sleep(4.0)
         waited.assert_called_once_with(4.0)
 
-    def test_which_delegates_to_shutil_which(self) -> None:
-        with mock.patch.object(
-            tmb_host.shutil, "which", return_value="/usr/sbin/diskutil"
-        ):
-            self.assertEqual(self.host.which("diskutil"), "/usr/sbin/diskutil")
+    def test_stop_handles_process_lookup_error_on_terminate_and_kill(self) -> None:
+        for stage in ("terminate", "kill"):
+            with self.subTest(stage=stage):
+                process = mock.Mock()
+                process.communicate.side_effect = subprocess.TimeoutExpired(["x"], 1.0)
+                if stage == "terminate":
+                    process.terminate.side_effect = ProcessLookupError()
+                    process.wait.return_value = 0
+                else:
+                    process.wait.side_effect = [
+                        subprocess.TimeoutExpired(["x"], 1.0),
+                        0,
+                    ]
+                    process.kill.side_effect = ProcessLookupError()
+                with mock.patch.object(
+                    tmb_host.subprocess, "Popen", return_value=process
+                ):
+                    with self.assertRaises(ToolError) as caught:
+                        self.host.run(["x"], 1.0)
+                self.assertNotIn("did not exit", str(caught.exception))
+                process.stdout.close.assert_called_once_with()
+                process.stderr.close.assert_called_once_with()
+
+    def test_read_text_preserves_bare_carriage_return_on_real_and_fake_host(
+        self,
+    ) -> None:
+        path = self.tmp / "fstab"
+        raw = "# note\rUUID=1 /a apfs rw\n"
+        path.write_bytes(raw.encode("utf-8"))
+        self.assertEqual(tmb_fstab.read_fstab(self.host, path), raw)
+        fake = fake_host.FakeHost(self.tmp)
+        self.assertEqual(tmb_fstab.read_fstab(fake, path), raw)
+        self.assertEqual(
+            tmb_fstab.parse_entries(tmb_fstab.read_fstab(self.host, path)), []
+        )
+
+    def test_is_executable_checks_file_and_permission(self) -> None:
+        script = self.tmp / "tool"
+        script.write_bytes(b"")
+        with mock.patch.object(tmb_host.os, "access", return_value=True) as access:
+            self.assertTrue(self.host.is_executable(script))
+        access.assert_called_once_with(script, os.X_OK)
+        self.assertFalse(self.host.is_executable(self.tmp / "missing"))
         self.assertEqual(self.host.python_version, sys.version_info[:3])
 
 

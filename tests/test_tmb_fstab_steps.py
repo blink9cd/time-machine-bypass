@@ -38,6 +38,8 @@ class FstabStepTest(unittest.TestCase):
         )
         step.action()
         self.assertEqual(self.fstab.read_text(encoding="utf-8"), "old\nnew\n")
+        self.assertIn(" && ", step.shown())
+        self.assertNotIn("; ", step.shown())
 
     def test_raises_confirm_failed_when_readback_does_not_take(self) -> None:
         step = tmb_fstab_steps.fstab_step(
@@ -75,6 +77,23 @@ class FstabStepTest(unittest.TestCase):
         with patch, self.assertRaises(ConfirmFailed) as caught:
             step.action()
         self.assertIn("fstab unreadable after rewrite", str(caught.exception))
+
+    def test_display_escapes_terminal_and_bidi_characters_in_prose(self) -> None:
+        tainted_fstab = Path("/etc/fstab\x1b[31m\u202e")
+        step = tmb_fstab_steps.fstab_step(
+            self.fake,
+            tainted_fstab,
+            "update \x1b[32mline\u202e",
+            lambda text: text,
+            lambda _text: True,
+        )
+        shown = step.shown()
+        prose, _commands = shown.split(": ", 1)
+        self.assertNotIn("\x1b", prose)
+        self.assertNotIn("\u202e", prose)
+        self.assertIn("\\x1b[31m", prose)
+        self.assertIn("\\x1b[32m", prose)
+        self.assertIn("\\u202e", prose)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct run of this suite

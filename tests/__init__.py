@@ -9,4 +9,6 @@ importable on its own, whichever runner or discovery order reaches it.
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_ROOT / "src"))
+sys.path.append(str(_ROOT / "stdio_utf8"))

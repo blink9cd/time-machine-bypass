@@ -84,8 +84,8 @@ class UnguardStepTest(_GuardCase):
         self.assertEqual(step.recovery_line(), format_argv(self.uchg()))
 
     def test_an_unguarded_folder_is_left_with_no_undo(self) -> None:
-        # The Worktrees volume's folder was never guarded: nouchg is harmless there,
-        # and its undo must not add a guard the folder never had.
+        # A folder set up before the guard existed was never guarded: nouchg is
+        # harmless there, and its undo must not add a guard the folder never had.
         self.fake.emulate_chflags()
         step = tmb_guard.unguard_step(self.fake, self.folder)
         step.action()

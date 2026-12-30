@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import unittest
+from unittest import mock
 
 import tmb_macos
 import tmb_resize_finish
@@ -42,7 +43,7 @@ class FinishCase(ResizeCase):
         )
 
     def _rewrite_lines(self) -> str:
-        return "; ".join(describe_rewrite(self.fstab, backup=True))
+        return " && ".join(describe_rewrite(self.fstab, backup=True))
 
 
 class FinishValidateTest(FinishCase):
@@ -274,6 +275,23 @@ class FinishRunTest(FinishCase):
     def test_an_unrelated_volume_is_never_touched(self) -> None:
         self._run(apply=True)
         self.assertFalse(any(OTHER in call for call in self.fake.calls))
+
+    def test_ansi_and_bidi_in_retired_uuid_are_escaped_in_prose_and_step(self) -> None:
+        crafted = "DEAD\x1b[31m\u202eBEEF"
+        job = tmb_resize_finish.FinishJob(self.path, self.fstab, crafted)
+        out = io.StringIO()
+        steps = tmb_resize_finish.plan_finish(job, self.fake, out)
+        step_text = steps[2].shown()
+        self.assertIn("DEAD\\x1b[31m\\u202eBEEF", step_text)
+        self.assertNotIn("\x1b", step_text)
+        with mock.patch.object(
+            tmb_macos, "excluded_volume_uuids", return_value={crafted.upper()}
+        ):
+            steps[2].action()
+        note = out.getvalue()
+        self.assertIn("DEAD\\x1b[31m\\u202eBEEF", note)
+        self.assertNotIn("\x1b", note)
+        self.assertNotIn("\u202e", note)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct run of this suite

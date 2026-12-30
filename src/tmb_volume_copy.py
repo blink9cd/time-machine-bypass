@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
+import stdio_utf8
 from tmb_errors import ToolError
 from tmb_host import COPY_TIMEOUT, Host, format_argv, run_checked
 from tmb_plan import Recover, Step, confirmed
@@ -72,15 +73,19 @@ def _mkdir_command(dest: Path, mode: int) -> str:
 def describe_copy(root: Path, dest: Path, create_mode: Optional[int]) -> str:
     """The copy step's display: a summary line, then each command it runs now."""
     private = ", ".join(sorted(VOLUME_PRIVATE))
+    shown_root = stdio_utf8.spell_unsafe(str(root))
+    shown_dest = stdio_utf8.spell_unsafe(str(dest))
     head = (
-        f"copy each entry at the top of {root} into {dest}, all but the volume's own "
-        f"{private} and this tool's {NEVER_INDEX} (as listed when this step prints):"
+        f"copy each entry at the top of {shown_root} into {shown_dest}, all but the "
+        f"volume's own {private} and this tool's {NEVER_INDEX} "
+        "(as listed when this step prints):"
     )
     try:
         commands = [_entry_command(root, dest, name) for name in volume_entries(root)]
     except (OSError, ToolError) as exc:
         # The display must never raise: the step's own run reports the failure.
-        commands = [f"(could not list the entries now: {exc})"]
+        detail = stdio_utf8.spell_unsafe(str(exc))
+        commands = [f"(could not list the entries now: {detail})"]
     if create_mode is not None:
         commands.insert(0, _mkdir_command(dest, create_mode))
     return "\n".join([head, *(f"{_INDENT}{line}" for line in commands or [_NOTHING])])

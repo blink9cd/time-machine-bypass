@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+import stdio_utf8
 import tmb_macos
 from tmb_errors import ToolError
 from tmb_fstab import is_mount_point
@@ -163,7 +164,7 @@ def off_argv(path: Path) -> list[str]:
 def _off_failure(result: RunResult) -> str:
     """What ``mdutil -i off`` said as it exited non-zero: its exit, stderr and stdout."""
     message = failure_message(result)
-    said = result.stdout_text().strip()
+    said = stdio_utf8.spell_unsafe(result.stdout_text().strip())
     return f"{message}\nits output: {said}" if said else message
 
 
@@ -182,9 +183,10 @@ def _require_off(host: Host, path: Path, off: RunResult) -> None:
         message = f"Spotlight still indexes {path} after mdutil -i off"
         raise ToolError(f"{message}\n{_off_failure(off)}" if failed else message)
     if failed:
+        safe_text = stdio_utf8.spell_unsafe(text)
         raise ToolError(
             f"{_off_failure(off)}\n"
-            f"and mdutil -s does not say Spotlight is off for {path}: {text}"
+            f"and mdutil -s does not say Spotlight is off for {path}: {safe_text}"
         )
 
 

@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, TextIO
 
+import stdio_utf8
 import tmb_commands
 import tmb_fstab
 import tmb_guard
@@ -44,6 +45,7 @@ from tmb_walk import (
     VOLUME_OWN,
     TreeStats,
     check_never_index,
+    check_no_private_entries,
     manifest_difference,
     tree_manifest,
     tree_stats,
@@ -142,20 +144,20 @@ def validate(opts: Options, host: Host) -> SetupFacts:
     require_volume_name(opts.volume_name)
     _check_name_free(host, apfs.container, opts.volume_name)
     _check_space(tree_stats(opts.path), quota, apfs.container_free)
-    # An empty marker of the tool's name is copied as it is; anything else is refused.
+    check_no_private_entries(opts.path)
     check_never_index(opts.path)
     return SetupFacts(
-        path=opts.path,
-        aside=aside_for(opts.path, host.now()),
-        fstab=opts.fstab,
-        fstab_exists=text is not None,
-        container=apfs.container,
-        name=opts.volume_name,
-        quota=quota,
-        mode=stat.S_IMODE(folder.st_mode),
-        uid=uid,
-        gid=host.getgid(),
-        filevault=apfs.filevault,
+        opts.path,
+        aside_for(opts.path, host.now()),
+        opts.fstab,
+        text is not None,
+        apfs.container,
+        opts.volume_name,
+        quota,
+        stat.S_IMODE(folder.st_mode),
+        uid,
+        host.getgid(),
+        apfs.filevault,
     )
 
 
@@ -201,12 +203,9 @@ def _put_back(facts: SetupFacts, *, exists: bool = True) -> str:
 
 
 def _move_aside(facts: SetupFacts) -> None:
-    """Rename the folder aside, then recreate it empty with its original mode.
-
-    rename, mkdir and chmod are synchronous calls that raise on failure, so their
-    return is the confirmation. A failure after the rename says where the data is,
-    because this step then counts as not done and prints no recovery of its own.
-    """
+    """Rename the folder aside, then recreate it empty with its original mode."""
+    if os.path.lexists(facts.aside):
+        raise ToolError(f"{facts.aside} already exists: move it out of the way first")
     os.rename(facts.path, facts.aside)
     try:
         os.mkdir(facts.path, 0o700)
@@ -236,8 +235,9 @@ def _require_empty(host: Host, facts: SetupFacts) -> None:
     if count:
         guarded = tmb_guard.is_guarded(host.flags_of(facts.path))
         unguard = format_argv(tmb_guard.unguard_argv(facts.path)) + ", then "
+        word = "entry" if count == 1 else "entries"
         raise ToolError(
-            f"{facts.path} holds {count} entries written after it was recreated, "
+            f"{facts.path} holds {count} {word} written after it was recreated, "
             f"which the mount would hide: {unguard if guarded else ''}move them "
             f"back into {facts.aside}, then {_put_back(facts)}"
         )
@@ -402,9 +402,10 @@ def _fstab_step(host: Host, facts: SetupFacts, uuid: Slot) -> Step:
     """Step 11: add the boot-time mount line, now the volume is proven to mount."""
 
     def describe() -> str:
-        line = tmb_fstab.render_line(uuid.text(), facts.path)
+        line = stdio_utf8.spell_unsafe(tmb_fstab.render_line(uuid.text(), facts.path))
+        dest = stdio_utf8.spell_unsafe(str(facts.fstab))
         commands = tmb_fstab.describe_rewrite(facts.fstab, backup=facts.fstab_exists)
-        rows = [f"add `{line}` to {facts.fstab}:"]
+        rows = [f"add `{line}` to {dest}:"]
         rows += [f"{_REWRITE_INDENT}{command}" for command in commands]
         return "\n".join(rows)
 
@@ -447,15 +448,17 @@ def _report_step(facts: SetupFacts, status: str, out: TextIO) -> Step:
     """Step 13: say where the original is and how to delete it; never delete it."""
 
     def report() -> None:
-        print(f"The original folder is kept at {facts.aside}.", file=out)
-        print("Check the copy, then delete the original yourself:", file=out)
-        print(f"  {format_argv(['rm', '-rf', str(facts.aside)])}", file=out)
-        print("After the next reboot, check the volume mounted:", file=out)
-        print(f"  {status}", file=out)
+        for line in (
+            stdio_utf8.spell_unsafe(f"The original folder is kept at {facts.aside}."),
+            "Check the copy, then delete the original yourself:",
+            f"  {format_argv(['rm', '-rf', str(facts.aside)])}",
+            "After the next reboot, check the volume mounted:",
+            f"  {status}",
+        ):
+            stdio_utf8.print_escaped(line, out)
 
-    return Step(
-        f"keep {facts.aside}, and print how to delete it after checking", report
-    )
+    aside = stdio_utf8.spell_unsafe(str(facts.aside))
+    return Step(f"keep {aside}, and print how to delete it after checking", report)
 
 
 def plan(opts: Options, host: Host, facts: SetupFacts, out: TextIO) -> list[Step]:
@@ -488,5 +491,8 @@ def run_setup(opts: Options, host: Host, out: TextIO) -> int:
         host, tmb_privacy.EXCLUDE_COMMAND, apply=opts.apply, out=out
     )
     if facts.filevault:
-        print(tmb_macos.FILEVAULT_NOTE.format(path=facts.path), file=out)
+        stdio_utf8.print_escaped(
+            stdio_utf8.spell_unsafe(tmb_macos.FILEVAULT_NOTE.format(path=facts.path)),
+            out,
+        )
     return run_plan(plan(opts, host, facts, out), opts.apply, out)

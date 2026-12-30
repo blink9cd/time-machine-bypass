@@ -169,6 +169,12 @@ class UsageErrorTest(_CliCase):
     def test_apply_is_refused_for_status(self) -> None:
         self._assert_usage([*self._base("status"), "--apply"], "--apply")
 
+    def test_fstab_is_refused_for_doctor(self) -> None:
+        self._assert_usage(
+            ["--mode", "doctor", "--fstab", str(self.tmp / "fstab")],
+            "--fstab does not apply to --mode doctor",
+        )
+
     def test_warn_percent_is_status_only(self) -> None:
         cases = {
             "setup": ["--quota", "1g"],
@@ -344,6 +350,55 @@ class HelpFormatterTest(unittest.TestCase):
         assert isinstance(opts, cli.Options)
         self.assertTrue(opts.fstab.is_absolute())
         self.assertEqual(opts.fstab.name, "-rf")
+
+    def test_empty_path_is_refused_as_a_usage_error(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.parse_options(["--mode", "status", "--path", ""])
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("path cannot be empty", err.getvalue())
+
+    def test_strict_utf8_stdout_prints_lone_surrogate_escaped(self) -> None:
+        raw = io.BytesIO()
+        strict_out = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+        err = io.StringIO()
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        tmp = Path(os.path.realpath(holder.name))
+        fake = fake_host.FakeHost(tmp)
+        fstab = tmp / "fstab"
+        fstab.write_bytes(b"")
+        with contextlib.redirect_stdout(strict_out), contextlib.redirect_stderr(err):
+            code = cli.main(
+                [
+                    "--mode",
+                    "status",
+                    "--path",
+                    str(tmp / "work\udcff"),
+                    "--fstab",
+                    str(fstab),
+                ],
+                host=fake,
+            )
+        strict_out.flush()
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("\\udcff", raw.getvalue().decode("utf-8"))
+
+    def test_main_escapes_ansi_and_bidi_in_error_messages(self) -> None:
+        def handler(opts: tmb_options.Options, host: Host, out: TextIO) -> int:
+            raise ToolError("bad \x1b[31mred\u202e\nline two")
+
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        tmp = Path(os.path.realpath(holder.name))
+        fake = fake_host.FakeHost(tmp)
+        err = io.StringIO()
+        with mock.patch.dict(cli.MODES, {"status": handler}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.redirect_stderr(err):
+                    code = cli.main(["--mode", "status", "--path", str(tmp)], host=fake)
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("\\x1b[31mred\\u202e\nline two", err.getvalue())
 
 
 class LiveEntryTest(unittest.TestCase):

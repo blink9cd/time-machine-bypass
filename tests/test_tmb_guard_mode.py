@@ -272,7 +272,7 @@ class AppliedTest(_GuardModeCase):
         self.assertTrue(self.guarded())
         self.assertFalse(self.mounted())
         text = self.out.getvalue()
-        self.assertIn("Done: all 1 steps completed.", text)
+        self.assertIn("Done: all 1 step completed.", text)
         self.assertIn("its volume is still not mounted", text)
         status = tmb_commands.status_command(self.folder, self.fstab)
         self.assertTrue(text.endswith(f"  {status}\n"), text)

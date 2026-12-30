@@ -34,16 +34,8 @@ class _CleanupAsideCase(unittest.TestCase):
             self.owner_uid = 501
             real_lstat = os.lstat
 
-            class _OwnedStat:
-                def __init__(self, inner: os.stat_result, uid: int) -> None:
-                    self._inner = inner
-                    self.st_uid = uid
-
-                def __getattr__(self, name: str) -> object:
-                    return getattr(self._inner, name)
-
-            def _lstat_owned(path: object) -> object:
-                return _OwnedStat(real_lstat(path), self.owner_uid)  # type: ignore[arg-type]
+            def _lstat_owned(path: object) -> fake_host.OwnedStat:
+                return fake_host.owned_stat(real_lstat(path), self.owner_uid)  # type: ignore[arg-type]
 
             patcher = mock.patch.object(tmb_cleanup_aside.os, "lstat", _lstat_owned)
             patcher.start()
@@ -331,8 +323,82 @@ class CleanupAsideTest(_CleanupAsideCase):
         self.assertIn("not owned", err_o)
         self.assertTrue(aside.is_dir())
 
-    def test_module_exposes_run_cleanup_aside(self) -> None:
-        self.assertTrue(callable(tmb_cleanup_aside.run_cleanup_aside))
+    def test_mount_point_aside_is_refused_before_walking_manifest(self) -> None:
+        self._configure_mounted()
+        aside = self._make_aside()
+        self.fake.mount(aside)
+        with mock.patch.object(tmb_cleanup_aside, "tree_manifest") as walked:
+            code, _out, err = self._run("--apply")
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("mount point", err)
+        walked.assert_not_called()
+
+    def test_symlink_directory_inside_aside_is_not_treated_as_mount(self) -> None:
+        self._configure_mounted()
+        aside = self._make_aside()
+        target = self.tmp / "external"
+        target.mkdir()
+        (aside / "linkdir").symlink_to(target, target_is_directory=True)
+        (self.folder / "linkdir").symlink_to(target, target_is_directory=True)
+        code, _out, err = self._run("--apply")
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertFalse(aside.exists())
+
+    def test_in_place_same_size_edit_after_check_stops_removal(self) -> None:
+        self._configure_mounted()
+        aside = self._make_aside()
+        real = tmb_cleanup_aside.run_plan
+
+        def edit_in_place(*args: object) -> int:
+            (aside / "old.txt").write_bytes(b"BACKUP")
+            return real(*args)  # type: ignore[arg-type]
+
+        with mock.patch.object(tmb_cleanup_aside, "run_plan", edit_in_place):
+            code, out, _err = self._run("--apply")
+        self.assertEqual(code, EXIT_FAIL)
+        self.assertIn(f"{aside} and the volume at {self.folder} no longer match", out)
+        self.assertIn("different contents", out)
+        self.assertEqual((aside / "old.txt").read_bytes(), b"BACKUP")
+
+    def test_cached_same_size_and_mtime_edit_after_check_stops_removal(self) -> None:
+        """Clearing filecmp's cache catches an edit that kept both size and mtime."""
+        self._configure_mounted()
+        aside = self._make_aside()
+        target = aside / "old.txt"
+        original_stat = target.stat()
+        real = tmb_cleanup_aside.run_plan
+
+        def edit_preserving_mtime(*args: object) -> int:
+            target.write_bytes(b"BACKUP")
+            os.utime(target, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+            return real(*args)  # type: ignore[arg-type]
+
+        with mock.patch.object(tmb_cleanup_aside, "run_plan", edit_preserving_mtime):
+            code, out, _err = self._run("--apply")
+        self.assertEqual(code, EXIT_FAIL)
+        self.assertIn(f"{aside} and the volume at {self.folder} no longer match", out)
+        self.assertIn("different contents", out)
+        self.assertEqual(target.read_bytes(), b"BACKUP")
+
+    def test_volume_symlink_changed_after_check_stops_removal(self) -> None:
+        """Re-verification checks the volume's manifest, not only regular-file bytes."""
+        self._configure_mounted()
+        aside = self._make_aside()
+        (aside / "link").symlink_to("target-a")
+        (self.folder / "link").symlink_to("target-a")
+        real = tmb_cleanup_aside.run_plan
+
+        def retarget_on_volume(*args: object) -> int:
+            (self.folder / "link").unlink()
+            (self.folder / "link").symlink_to("target-b")
+            return real(*args)  # type: ignore[arg-type]
+
+        with mock.patch.object(tmb_cleanup_aside, "run_plan", retarget_on_volume):
+            code, out, _err = self._run("--apply")
+        self.assertEqual(code, EXIT_FAIL)
+        self.assertIn(f"the volume at {self.folder} changed since it was checked", out)
+        self.assertIn("link", out)
+        self.assertTrue((aside / "link").is_symlink())
 
 
 class UnfinishedSetupTest(ApplyFixture):

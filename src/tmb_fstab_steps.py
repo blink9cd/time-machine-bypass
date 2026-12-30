@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
+import stdio_utf8
 from tmb_errors import ToolError
 from tmb_fstab import describe_rewrite, read_fstab, replace_fstab, restore_command
 from tmb_host import Host
@@ -44,5 +45,11 @@ def fstab_step(
         replace_fstab(host, fstab, edit(read_fstab(host, fstab)))
         confirmed(verify)
 
-    commands = "; ".join(describe_rewrite(fstab, backup=True))
-    return Step(f"in {fstab}, {what}: {commands}", act, restore_command(fstab))
+    commands = " && ".join(describe_rewrite(fstab, backup=True))
+    shown_fstab = stdio_utf8.spell_unsafe(str(fstab))
+    shown_what = stdio_utf8.spell_unsafe(what)
+    return Step(
+        f"in {shown_fstab}, {shown_what}: {commands}",
+        act,
+        restore_command(fstab),
+    )

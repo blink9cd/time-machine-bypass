@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from typing import List
 
+import tmb_check
 import tmb_plan
 from tmb_errors import EXIT_FAIL, EXIT_OK, ToolError
 from tests import fake_host
@@ -459,6 +460,16 @@ class CommentTextTest(unittest.TestCase):
         self.assertEqual(
             tmb_plan.comment_text("a\rb\tc\x7fd\x00"), "a\\x0db\\x09c\\x7fd\\x00"
         )
+
+    def test_c1_line_separators_and_bidi_overrides_are_escaped(self) -> None:
+        self.assertEqual(
+            tmb_plan.comment_text("a\x9bb\u2028c\u2029d\u202ee"),
+            "a\\x9bb\\u2028c\\u2029d\\u202ee",
+        )
+
+    def test_check_line_render_escapes_terminal_sequences_and_bidi(self) -> None:
+        line = tmb_check.CheckLine("WARN", "test", "ok \x1b[31m\u202efake")
+        self.assertEqual(line.render(), "WARN test: ok \\x1b[31m\\u202efake")
 
     def test_plain_text_is_unchanged_spaces_and_quotes_included(self) -> None:
         self.assertEqual(

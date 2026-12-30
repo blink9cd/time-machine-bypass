@@ -8,6 +8,7 @@ or the machine's fstab.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import os
 import shlex
@@ -21,6 +22,7 @@ from unittest import mock
 import tmb_commands
 import tmb_fstab
 import tmb_macos
+import tmb_plan
 import tmb_setup
 from tmb_errors import EXIT_OK, ToolError
 from tmb_macos import APFS_LIST_ARGV
@@ -293,6 +295,59 @@ class HelpersTest(SetupFixture):
         with mock.patch.object(tmb_commands.sys, "argv", ["/some/where/tool.py"]):
             line = tmb_setup.status_command(opts)
         self.assertEqual(line, f"python3 tool.py --mode status --path {q(self.folder)}")
+
+    def test_validate_refuses_volume_private_entry_at_top_of_folder(self) -> None:
+        self.script_validation()
+        (self.folder / ".Trashes").mkdir()
+        with self.assertRaisesRegex(ToolError, "reserves at a volume root"):
+            tmb_setup.validate(self.options(), self.fake)
+
+    def test_move_aside_refuses_preexisting_aside_target(self) -> None:
+        self.script_validation()
+        facts = tmb_setup.validate(self.options(), self.fake)
+        facts.aside.mkdir()
+        with self.assertRaisesRegex(ToolError, "already exists"):
+            tmb_setup._move_aside(facts)
+
+    def test_prose_escapes_terminal_and_bidi_controls_in_setup_paths_and_uuid(
+        self,
+    ) -> None:
+        self.script_validation(filevault=True)
+        base = tmb_setup.validate(self.options(), self.fake)
+        tainted = dataclasses.replace(
+            base,
+            path=self.tmp / "work\x1b[31m\u202e",
+            aside=self.tmp / "aside\x1b[31m\u202e",
+            fstab=self.tmp / "fstab\x1b[31m\u202e",
+        )
+        fstab_header = (
+            tmb_setup._fstab_step(
+                self.fake, tainted, tmb_plan.Slot("UUID-\x1b[31m-\u202e")
+            )
+            .shown()
+            .splitlines()[0]
+        )
+        self.assertIn(r"UUID-\x1b[31m-\u202e", fstab_header)
+        # encode_field octal-escapes C0 controls (\x1b -> \033); spell_unsafe handles \u202e.
+        self.assertIn(r"work\033[31m\u202e", fstab_header)
+        self.assertIn(r"fstab\x1b[31m\u202e", fstab_header)
+        self.assertNotIn("\x1b", fstab_header)
+        self.assertNotIn("\u202e", fstab_header)
+
+        report_out = io.StringIO()
+        report_step = tmb_setup._report_step(tainted, "status-cmd", report_out)
+        report_step.action()
+        for prose in (report_step.shown(), report_out.getvalue().splitlines()[0]):
+            self.assertIn(r"aside\x1b[31m\u202e", prose)
+            self.assertNotIn("\x1b", prose)
+            self.assertNotIn("\u202e", prose)
+
+        with mock.patch.object(tmb_setup, "validate", return_value=tainted):
+            _, dry_out = self.run_setup(self.options())
+        filevault_line = dry_out.splitlines()[0]
+        self.assertIn(r"work\x1b[31m\u202e", filevault_line)
+        self.assertNotIn("\x1b", filevault_line)
+        self.assertNotIn("\u202e", filevault_line)
 
 
 if __name__ == "__main__":

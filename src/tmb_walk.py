@@ -173,6 +173,16 @@ def check_private_entries(
     return tuple(present)
 
 
+def check_no_private_entries(root: Path) -> None:
+    """Refuse top-level entries at *root* whose names macOS reserves at a volume root."""
+    for name in sorted(VOLUME_PRIVATE):
+        if os.path.lexists(root / name):
+            raise ToolError(
+                f"{root / name} has a name macOS reserves at a volume root: "
+                "move it aside or rename it before setup"
+            )
+
+
 def check_never_index(root: Path) -> bool:
     """Whether *root* holds the Spotlight marker, once it is proven the empty file.
 

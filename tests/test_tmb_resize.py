@@ -218,9 +218,9 @@ class ResizeDryRunTest(ResizeCase):
             "<new-volume-uuid>",
             f"in {fstab}, name the new volume on the line for {path} and add a "
             f"marker retiring {OLD}: sudo install -m 0644 -o root -g wheel -- {qf} "
-            f"{q(f'{fstab}.time_machine_bypass.bak')}; "
+            f"{q(f'{fstab}.time_machine_bypass.bak')} && "
             f"sudo install -m 0644 -o root -g wheel -- <temp> "
-            f"{q(f'{fstab}.time_machine_bypass.new')}; "
+            f"{q(f'{fstab}.time_machine_bypass.new')} && "
             f"sudo mv -f -- {q(f'{fstab}.time_machine_bypass.new')} {qf}",
             f"keep the old volume {OLD}, its data intact, until the new one is "
             "checked; it has no fstab line, so a restart may mount it under "
@@ -255,6 +255,16 @@ class ResizeDryRunTest(ResizeCase):
             "omit": ("VolumeUUID", "FileVault"),
         }
         self.assertNotIn("FileVault", self._dry_run())
+
+    def test_report_step_escapes_terminal_and_bidi_controls_in_old_uuid(self) -> None:
+        job = dataclasses.replace(
+            tmb_resize.validate_resize(self.options(), self.fake),
+            old_uuid="UUID-\x1b[31m-\u202e-OLD",
+        )
+        report = tmb_resize.plan_resize(job, self.fake)[-1].shown()
+        self.assertIn(r"UUID-\x1b[31m-\u202e-OLD", report)
+        self.assertNotIn("\x1b", report)
+        self.assertNotIn("\u202e", report)
 
 
 class ResizeApplyTest(ResizeCase):

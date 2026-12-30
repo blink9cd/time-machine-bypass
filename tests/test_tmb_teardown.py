@@ -260,7 +260,7 @@ class DryRunTest(TeardownFixture):
             f"  4. sudo chflags -h nouchg {qf}",
             f"  5. rmdir {folder} (or move it to {self.hidden} if not empty)",
             f"  6. mv {qr} {qf}",
-            f"  7. remove the fstab line for {folder}: {rewrite}",
+            f"  7. in {self.fstab}, remove the fstab line for {folder}: {rewrite}",
             f"  8. sudo diskutil apfs deleteVolume {VOLUME_UUID}",
             f"  9. tmutil isexcluded -X {qf}",
         ]
@@ -415,6 +415,19 @@ class CommentRecoveryTest(TeardownFixture):
         for line in comments:
             self.assertNotIn("\n", line)
 
+    def test_uncovered_step_escapes_terminal_and_bidi_controls(self) -> None:
+        plan = tmb_teardown.validate(self.opts(), self.fake)
+        tainted = dataclasses.replace(
+            plan,
+            path=self.tmp / "work\x1b[31m\u202e",
+            hidden=self.tmp / "hidden\x1b[31m\u202e",
+        )
+        shown = tmb_teardown._uncovered_step(tainted, io.StringIO()).shown()
+        self.assertIn(r"work\x1b[31m\u202e", shown)
+        self.assertIn(r"hidden\x1b[31m\u202e", shown)
+        self.assertNotIn("\x1b", shown)
+        self.assertNotIn("\u202e", shown)
+
 
 class DispatchTest(TeardownFixture):
     def test_the_entry_point_dispatches_teardown_here(self) -> None:
@@ -427,3 +440,8 @@ class DispatchTest(TeardownFixture):
             code = cli.main([*argv, "--fstab", str(self.fstab)], host=self.fake)
         self.assertEqual(code, EXIT_OK)
         self.assertIn("deleteVolume", out.getvalue())
+
+    def test_validate_refuses_preexisting_hidden_path(self) -> None:
+        self.hidden.mkdir()
+        with self.assertRaisesRegex(ToolError, "already exists"):
+            tmb_teardown.validate(self.opts(), self.fake)
